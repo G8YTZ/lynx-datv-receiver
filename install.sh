@@ -96,6 +96,14 @@ sudo apt update && sudo apt full-upgrade -y
 # panel says why. It went unnoticed because the machine that
 # developed the Remote Rx had the package installed by hand; the
 # first clean install to receive one found it immediately.
+# yt-dlp is what lets mpv play a web-page stream address such as a
+# Twitch channel: mpv hands the page to yt-dlp, which finds the real
+# stream inside it. Debian's mpv only RECOMMENDS yt-dlp. Raspberry Pi
+# OS installs recommended packages, so a Pi always had it and played
+# Twitch; Armbian is set up not to, so a Rock got mpv without it, and
+# every Twitch address failed with "mpv never confirmed rendering".
+# Found by VK3IE, whose Pi 5 played Twitch and whose Rock 5C did not.
+# Named here so both platforms get it, rather than one by accident.
 echo "--- Installing system dependencies ---"
 sudo apt install -y \
   mpv \
@@ -118,7 +126,8 @@ sudo apt install -y \
   wlr-randr \
   git \
   hdhomerun-config \
-  srt-tools
+  srt-tools \
+  yt-dlp
 
 # --- Python dependencies -------------------------------------
 # NOTE: the install guide's own copy of this line is missing
