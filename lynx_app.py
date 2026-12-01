@@ -6513,6 +6513,20 @@ class LynxBarConfigUpdate(BaseModel):
     hold_secs: int = 15
 
 
+class OsdConfigUpdate(BaseModel):
+    """How long the rest of the on-screen display - corner boxes, PPM,
+    magic eye - stays up after a new station. 0 is Always (the default,
+    so nobody's screen changes unasked); -1 is Off, a clean picture
+    until the Screen button asks for it. The Lynx Bar's hold_secs takes
+    -1 for Off in the same way.
+
+    Separate from the bar's own setting because they answer different
+    questions: the bar is "who's this?", the rest is the instruments.
+    Asked for by G8KOE, who watches at home and finds them in the way.
+    """
+    hold_secs: int = 0
+
+
 class PathfinderConfigUpdate(BaseModel):
     """Only the three settings worth changing from the UI. The span and
     distance limits stay in config.yaml deliberately - they are tuned
@@ -6580,6 +6594,7 @@ class ConfigUpdateRequest(BaseModel):
     tri_watch: Optional[TriWatchSourcesUpdate] = None
     pathfinder: Optional[PathfinderConfigUpdate] = None
     lynx_bar: Optional[LynxBarConfigUpdate] = None
+    osd: Optional[OsdConfigUpdate] = None
     gnss: Optional[GnssConfigUpdate] = None
     squeak: Optional[SqueakConfigUpdate] = None
     remote_source: Optional[RemoteSourceConfigUpdate] = None
@@ -9165,6 +9180,10 @@ def get_status():
             # itself, so a press landing mid-serialisation cannot be
             # seen half-applied.
             "lynx_bar_cmd": dict(lynx_bar_cmd),
+            # The rest of the on-screen display: its timeout and the
+            # Screen button, delivered exactly as the bar's are.
+            "osd_secs": int((config.get('osd') or {}).get('hold_secs', 0)),
+            "osd_cmd": dict(osd_cmd),
             "squeak": _squeak_status(),
             # Something to show, settled with the Video Switching card's
             # settle times: what it switches on, whether or not Companion
@@ -9685,6 +9704,32 @@ def lynx_bar_press(req: Optional[LynxBarCommand] = None):
     lynx_bar_cmd["action"] = action
     lynx_bar_cmd["token"] += 1
     return {"ok": True, "action": action, "token": lynx_bar_cmd["token"]}
+
+
+# The Screen button, by the same token scheme as the Lynx Bar's above.
+osd_cmd = {"token": 0, "action": "toggle"}
+
+
+@app.post("/api/osd", tags=["Status"],
+          summary="Show, hide or toggle the on-screen display",
+          description="Asks the overlay to bring the on-screen display "
+                      "(corner boxes, PPM, magic eye) up or take it away, "
+                      "independently of the Lynx Bar. 'toggle' is what the "
+                      "Screen button on the receiver page sends; 'show' and "
+                      "'hide' are for anything driving the receiver from "
+                      "outside, such as a Companion button.\n\n"
+                      "Brought up by hand, it stays for the configured "
+                      "timeout (15 seconds if the setting is Off); taken "
+                      "away by hand, it stays away until the next station "
+                      "or the next press. Takes an empty body.")
+def osd_press(req: Optional[LynxBarCommand] = None):
+    action = ((req.action if req else None) or "toggle").strip().lower()
+    if action not in ("toggle", "show", "hide"):
+        raise HTTPException(status_code=400,
+                            detail="action must be toggle, show or hide")
+    osd_cmd["action"] = action
+    osd_cmd["token"] += 1
+    return {"ok": True, "action": action, "token": osd_cmd["token"]}
 
 
 class QrzTestRequest(BaseModel):
@@ -10460,27 +10505,11 @@ def config_page():
                         <button class="btn btn-save" onclick="savePathfinder()">Save Pathfinder settings</button>
                         <span id="pf-status" class="save-status ms-2"></span>
                         <hr class="my-3">
-                        <div class="fw-semibold small mb-1">Lynx Bar</div>
-                        <div class="row g-2 mb-2">
-                            <div class="col-6">
-                                <label class="form-label small mb-1" for="lb-hold">Auto-hide</label>
-                                <select class="form-select form-select-sm" id="lb-hold"
-                                        onchange="saveLynxBar('lb-status')">
-                                    <option value="8">After 8 seconds</option>
-                                    <option value="15">After 15 seconds</option>
-                                    <option value="30">After 30 seconds</option>
-                                    <option value="60">After 60 seconds</option>
-                                    <option value="0">Keep it up</option>
-                                </select>
-                                <span id="lb-status" class="save-status ms-2"></span>
-                            </div>
-                        </div>
+                        <div class="fw-semibold small mb-1">Lynx Bar and on-screen display</div>
                         <p class="text-muted small mb-2">
-                            The bar pops up from the bottom of the screen when a new
-                            transmission starts, then slides away again. It stands in for the
-                            callsign and frequency text while it is up; the PPM meter and the
-                            magic eye are untouched, and it is sized to sit between them.
-                            Saved as soon as you change it.
+                            Their timeouts are on the receiver page now, each beside its
+                            own button, since they are set at the same moment the buttons
+                            are pressed. Set both to Off there for a clean picture at home.
                         </p>
                         <hr class="my-3">
                         <div class="fw-semibold small mb-1">Switch placeholder card</div>
@@ -11357,8 +11386,6 @@ async function loadCurrentConfig() {
         document.getElementById('pf-placeholder').checked = pf.placeholder_card !== false;
         // ?? not ||, so a stored 0 ("keep it up") survives being read
         // back: 0 is falsy and || would quietly turn it into 15.
-        document.getElementById('lb-hold').value =
-            String((cfg.lynx_bar || {}).hold_secs ?? 15);
         updatePathfinderWarning();
         // Which placeholder card is in place isn't part of the config
         // (it's a file, not a setting), so it's fetched separately.
@@ -11966,30 +11993,6 @@ async function savePathfinder(statusId) {
         statusEl.textContent = 'Saved - restart required.';
         statusEl.className = 'save-status text-success';
         updatePathfinderWarning();
-    } catch (e) {
-        statusEl.textContent = 'Save failed - see console.';
-        statusEl.className = 'save-status text-danger';
-        console.error(e);
-    }
-}
-
-async function saveLynxBar(statusId) {
-    const statusEl = document.getElementById(statusId || 'lb-status');
-    statusEl.textContent = 'Saving...';
-    statusEl.className = 'save-status text-muted';
-    try {
-        const body = { lynx_bar: {
-            hold_secs: parseInt(document.getElementById('lb-hold').value, 10)
-        }};
-        const r = await fetch('/api/config', {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
-        });
-        if (!r.ok) throw new Error(await r.text());
-        // No restart needed, unlike the Pathfinder settings: the overlay
-        // reads this from /api/status on its next poll, so the change
-        // takes effect on the next transmission.
-        statusEl.textContent = 'Saved.';
-        statusEl.className = 'save-status text-success';
     } catch (e) {
         statusEl.textContent = 'Save failed - see console.';
         statusEl.className = 'save-status text-danger';
@@ -15183,6 +15186,8 @@ def update_config(req: ConfigUpdateRequest):
 
         if req.lynx_bar is not None:
             on_disk.setdefault('lynx_bar', {}).update(req.lynx_bar.model_dump())
+        if req.osd is not None:
+            on_disk.setdefault('osd', {}).update(req.osd.model_dump())
 
         # tri_watch: rebuilds just the `sources` list and top-level
         # `enabled` flag from whichever of Rx1/Rx2/stream are actually
@@ -15407,7 +15412,37 @@ def web_ui():
                      slid away would be worse than no indication at all. -->
                 <button type="button" class="btn btn-sm btn-outline-light"
                         id="lynxbar-btn" onclick="onLynxBarClick()"
-                        title="Show or hide the Lynx Bar on the screen. It slides up from the bottom with frequency, symbol rate, mode, codec, MER and margin, then hides itself again - how long it stays up is set in Config.">&#x2139;&#xFE0F; Lynx Bar</button>
+                        title="Show or hide the Lynx Bar on the screen. It slides up from the bottom with frequency, symbol rate, mode, codec, MER and margin, then hides itself again.">&#x2139;&#xFE0F; Lynx Bar</button>
+                <!-- Each button's timeout sits beside it, not in Config:
+                     it is set by the same person, at the same moment, as
+                     the button is pressed. Saved as soon as it changes. -->
+                <select class="form-select form-select-sm" id="lb-hold"
+                        style="width:auto;" onchange="saveHolds()"
+                        title="How long the Lynx Bar stays up after a new station. Off: it only appears when you press the button.">
+                    <option value="-1">Off</option>
+                    <option value="8">8 s</option>
+                    <option value="15">15 s</option>
+                    <option value="30">30 s</option>
+                    <option value="60">60 s</option>
+                    <option value="0">Keep up</option>
+                </select>
+                <!-- Its twin for everything else on the picture: the
+                     callsign and frequency boxes, the PPM and the magic
+                     eye. Momentary for the same reason as the Lynx Bar
+                     button - the overlay owns whether they are showing. -->
+                <button type="button" class="btn btn-sm btn-outline-light"
+                        id="osd-btn" onclick="onOsdClick()"
+                        title="Show or hide the on-screen display - the callsign and frequency boxes, the PPM meter and the magic eye.">&#x1F4FA; Screen</button>
+                <select class="form-select form-select-sm" id="osd-hold"
+                        style="width:auto;" onchange="saveHolds()"
+                        title="How long the on-screen display stays up after a new station. Off: a clean picture until you press the button.">
+                    <option value="-1">Off</option>
+                    <option value="8">8 s</option>
+                    <option value="15">15 s</option>
+                    <option value="30">30 s</option>
+                    <option value="60">60 s</option>
+                    <option value="0">Always</option>
+                </select>
             </div>
             <small class="text-muted" id="site-name"></small>
             <!-- Diversity: replaces the site-name line above with a highlighted stats box while diversity mode is active -->
@@ -16151,6 +16186,7 @@ async function updateStatus() {
 
         renderVideoBadges(s.lynx?.video_in, s.lynx?.video_out);
         renderBoardBadge(s.lynx?.board);
+        syncHolds(s);
 
         // Locator badge - value AND provenance (GPS vs configured),
         // per the task: the two must always be shown together, since
@@ -17523,32 +17559,66 @@ async function stopApp() {
 // second between the click and the bar moving. The button is held
 // disabled across that gap: without it, an impatient second click
 // sends a second toggle and puts the bar straight back down.
-let lynxBarBusy = false;
-async function onLynxBarClick() {
-    if (lynxBarBusy) return;
-    lynxBarBusy = true;
-    const btn = document.getElementById('lynxbar-btn');
+const overlayBusy = {};
+async function overlayToggle(btnId, url, label) {
+    if (overlayBusy[btnId]) return;
+    overlayBusy[btnId] = true;
+    const btn = document.getElementById(btnId);
     if (btn) btn.classList.add('disabled');
     const free = () => {
-        lynxBarBusy = false;
+        overlayBusy[btnId] = false;
         if (btn) btn.classList.remove('disabled');
     };
     try {
-        const r = await fetch('/api/lynx-bar', {
+        const r = await fetch(url, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({action: 'toggle'})
         });
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        showToast('Lynx Bar toggled on the screen');
-        // Long enough for the slide to finish, so the button is not
-        // offering to reverse something still in motion.
+        showToast(label + ' toggled on the screen');
+        // Long enough for the slide or fade to finish, so the button is
+        // not offering to reverse something still in motion.
         setTimeout(free, 700);
     } catch (e) {
         showToast('Could not reach the receiver: ' + e.message, true);
         free();     // nothing is moving, so no reason to make them wait
     }
 }
+// The two timeouts, read back from the receiver on every poll so a
+// change made from another browser shows here too - but never while
+// somebody has one of them open, which would snatch it from under them.
+function syncHolds(s) {
+    const L_ = s.lynx || {};
+    for (const [id, v] of [['lb-hold', L_.lynx_bar_secs ?? 15],
+                           ['osd-hold', L_.osd_secs ?? 0]]) {
+        const el = document.getElementById(id);
+        if (el && document.activeElement !== el && el.value !== String(v)) {
+            el.value = String(v);
+        }
+    }
+}
+
+async function saveHolds() {
+    try {
+        const body = {
+            lynx_bar: { hold_secs: parseInt(document.getElementById('lb-hold').value, 10) },
+            osd: { hold_secs: parseInt(document.getElementById('osd-hold').value, 10) },
+        };
+        const r = await fetch('/api/config', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body)
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        // No restart: the overlay reads both on its next status poll.
+        showToast('Saved - takes effect straight away');
+    } catch (e) {
+        showToast('Could not save: ' + e.message, true);
+    }
+}
+
+function onLynxBarClick() { return overlayToggle('lynxbar-btn', '/api/lynx-bar', 'Lynx Bar'); }
+function onOsdClick() { return overlayToggle('osd-btn', '/api/osd', 'On-screen display'); }
 
 function showToast(text, isError) {
     let box = document.getElementById('lynx-toast');
