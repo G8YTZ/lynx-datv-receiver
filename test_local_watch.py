@@ -60,6 +60,9 @@ def load():
     ns["config"]["diversity"].update(rcv1_plug="a", rcv2_plug="b")
     found = set()
     for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and getattr(node.targets[0], "id", None) == "DIVERSITY_WATCH_NOTE"):
+            exec(compile(ast.Module([node], []), "<lw>", "exec"), ns)
         if isinstance(node, ast.FunctionDef) and node.name in WANT:
             node.decorator_list = []
             exec(compile(ast.Module([node], []), "<lw>", "exec"), ns)
@@ -107,32 +110,22 @@ class WatchTests(unittest.TestCase):
         self.watch(1)
         self.assertEqual(1, self.ns["active_receiver_id"]())
 
-    def test_watching_a_receiver_ends_diversity(self):
-        """Justin, 1 Dec 2026: On screen means that receiver, alone.
-        Before, Rx 1's button in diversity changed nothing - the picture
-        stayed on the combiner."""
-        for rid, want_shown, want_plug in ((1, None, "a"), (2, 2, "b")):
-            with self.subTest(rid):
-                self.ns = load()
-                self.ns["diversity_enabled"] = True
-                self.ns["picotuner_state_b"]["locked"] = True
-                r = self.watch(rid)
-                self.assertFalse(self.ns["diversity_enabled"])
-                self.assertTrue(r["changed"])
-                self.assertEqual(want_shown, self.ns["displayed_receiver_id"])
-                self.assertEqual(["stop_div", "cover", "kill"], self.ns["_calls"])
-                # a restart resumes that receiver, not diversity
-                self.assertEqual(want_plug, self.ns["_saved"][-1]["plug"])
-                self.assertEqual(437000, self.ns["_saved"][-1]["freq"])
-                port = self.ns["current_rf_target_port"]()
-                self.assertEqual(10001 if rid == 1 else 10002, port)
-
-    def test_in_diversity_rx2_needs_no_lock_of_its_own(self):
-        """Diversity has it tuned, so there is something to show."""
+    def test_no_watch_in_diversity(self):
+        """Justin, 1 Dec 2026: leave diversity first. Watching one tuner
+        of the pair, or the pair back from a Remote Rx, went wrong in
+        testing; a tune is the clean way out."""
         self.ns["diversity_enabled"] = True
-        self.ns["picotuner_state_b"]["locked"] = False
-        self.watch(2)
-        self.assertEqual(2, self.ns["displayed_receiver_id"])
+        self.ns["picotuner_state_b"]["locked"] = True
+        for rid in (1, 2):
+            with self.subTest(rid):
+                self.ns["displayed_receiver_id"] = 11
+                with self.assertRaises(HTTPException) as e:
+                    self.watch(rid)
+                self.assertEqual(409, e.exception.status_code)
+                self.assertIn("diversity", e.exception.detail)
+                self.assertEqual(11, self.ns["displayed_receiver_id"])
+                self.assertTrue(self.ns["diversity_enabled"])
+                self.assertEqual([], self.ns["_calls"])
 
     # -- the hand-off --
 
