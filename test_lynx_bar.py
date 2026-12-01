@@ -23,7 +23,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "lynx_overlay.py")
 
-WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers")
+WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space")
+WANT_CONSTS = ("UI_W", "UI_H")
 WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
                 "toggle_lynx_bar", "apply_lynx_bar_command",
@@ -56,6 +57,11 @@ def load():
 
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in WANT_FUNCS:
+            exec(compile(ast.Module([node], []), "<bar>", "exec"), ns)
+        elif isinstance(node, ast.Assign) and any(
+                getattr(e, "id", None) in WANT_CONSTS
+                for t in node.targets
+                for e in (t.elts if isinstance(t, ast.Tuple) else [t])):
             exec(compile(ast.Module([node], []), "<bar>", "exec"), ns)
     missing = [f for f in WANT_FUNCS if f not in ns]
 
@@ -345,6 +351,73 @@ class WidthTests(unittest.TestCase):
                   mer_a=23.4, mer_b=19.8, margin_a=-2.5, margin_b=-4.5)
         g = self.gap(self.ns["_bar_cells"](st))
         self.assertGreater(g, 26.0, "the widest real signal overflows")
+
+    def test_it_fits_on_every_screen_size(self):
+        """The test that would have caught G8KOE's 720p screen: the
+        widest row, measured in the layout space each real screen size
+        actually gets."""
+        st = dict(self.FULL, frequency=10495.307, sr_ks=27500,
+                  modcod="32APSK 9/10", codec="H265", audio_codec="OPUS",
+                  diversity_enabled=True, locked_a=True, locked_b=True,
+                  mer_a=23.4, mer_b=19.8, margin_a=-2.5, margin_b=-4.5)
+        space = self.ns["_ui_space"]
+        for w, h in ((1280, 720), (1366, 768), (1920, 1080),
+                     (3840, 2160), (1024, 768), (1280, 1024)):
+            with self.subTest((w, h)):
+                k, vw, vh = space(w, h)
+                g = self.gap(self.ns["_bar_cells"](st), screen_w=vw)
+                self.assertGreater(g, 26.0, "overflows at %dx%d" % (w, h))
+
+
+class ScaleTests(unittest.TestCase):
+    """The Lynx graphics on screens that are not 1920 x 1080.
+
+    They were drawn in raw pixels, and on G8KOE's 720p screen the Lynx
+    Bar's columns ran off its right-hand end - MER into the magic eye,
+    margin off the screen. WidthTests only ever measured at 1920 wide,
+    which is why nothing caught it.
+    """
+
+    def setUp(self):
+        self.ns, _, _, _ = load()
+        self.space = self.ns["_ui_space"]
+
+    def test_1080p_is_untouched(self):
+        self.assertEqual((1.0, 1920.0, 1080.0), self.space(1920, 1080))
+
+    def test_720p_is_the_same_layout_scaled_down(self):
+        k, vw, vh = self.space(1280, 720)
+        self.assertAlmostEqual(2 / 3, k)
+        self.assertAlmostEqual(1920, vw)
+        self.assertAlmostEqual(1080, vh)
+
+    def test_4k_is_the_same_layout_scaled_up(self):
+        """Not half-size any more on the ROCK's 4K output."""
+        k, vw, vh = self.space(3840, 2160)
+        self.assertAlmostEqual(2.0, k)
+        self.assertAlmostEqual(1920, vw)
+
+    def test_a_squarer_screen_keeps_the_full_width(self):
+        """4:3 and 5:4 get every column of the layout, and the spare
+        height goes into the picture between the corners and meters."""
+        for w, h in ((1024, 768), (1280, 1024), (800, 600)):
+            with self.subTest((w, h)):
+                k, vw, vh = self.space(w, h)
+                self.assertAlmostEqual(1920, vw)
+                self.assertGreaterEqual(vh, 1080 - 1e-9)
+
+    def test_the_layout_space_is_never_narrower_than_the_layout(self):
+        for w, h in ((1280, 720), (1366, 768), (1920, 1080), (2560, 1440),
+                     (3840, 2160), (1024, 768), (1280, 1024), (2560, 1080)):
+            with self.subTest((w, h)):
+                k, vw, vh = self.space(w, h)
+                self.assertGreaterEqual(vw, 1920 - 1e-9)
+                self.assertGreaterEqual(vh, 1080 - 1e-9)
+
+    def test_a_nonsense_size_does_not_raise(self):
+        for w, h in ((0, 0), (0, 1080), (1920, 0)):
+            with self.subTest((w, h)):
+                self.space(w, h)
 
 
 class TimingTests(unittest.TestCase):
