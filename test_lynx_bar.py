@@ -29,7 +29,8 @@ WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
                 "toggle_lynx_bar", "apply_lynx_bar_command",
                 "_osd_hold_secs", "_osd_alpha", "show_osd", "hide_osd",
-                "toggle_osd", "update_osd", "apply_osd_command")
+                "toggle_osd", "update_osd", "apply_osd_command",
+                "_corner_boxes_apply")
 
 
 class FakeClock:
@@ -260,11 +261,76 @@ class CornerTests(unittest.TestCase):
         self.assertTrue(dim)
         self.assertEqual([], lines)
 
+    STREAM = {"mode": "stream", "locked": True, "stream_name": "Lenham",
+              "stream_protocol": "srt", "stream_bitrate_kbps": 610,
+              "stream_video_codec": "h265", "stream_audio_codec": "aac"}
+
+    def test_a_stream_shows_its_rate_link_and_codecs(self):
+        """What the old top-left corner showed for a stream, in the box:
+        the rate where a frequency would be, then link and codecs."""
+        big, lines, dim = self.nums(self.STREAM)
+        self.assertEqual("0.61 Mb/s", big)
+        self.assertEqual([("LINK", "SRT", False), ("CODEC", "H265/AAC", False)],
+                         lines)
+        self.assertFalse(dim)
+
+    def test_a_stream_with_no_rate_yet_says_its_link(self):
+        big, _l, _d = self.nums(dict(self.STREAM, stream_bitrate_kbps=None))
+        self.assertEqual("SRT", big)
+
+    def test_a_stream_never_shows_a_frequency_or_mer(self):
+        """Left over from the last RF tune, they would describe a
+        different source entirely."""
+        st = dict(self.STREAM, frequency=438.021, mer=23.4, margin=17.0)
+        big, lines, _d = self.nums(st)
+        self.assertNotIn("MHz", big)
+        self.assertNotIn("MER/D", [l[0] for l in lines])
+
     def test_nothing_known_is_not_a_crash(self):
         for st in ({}, {"frequency": "rubbish"}, {"mer": "x", "margin": "y"},
-                   {"diversity_enabled": True}):
+                   {"diversity_enabled": True}, {"mode": "stream"},
+                   {"mode": "stream", "stream_bitrate_kbps": "lots"}):
             with self.subTest(st):
                 self.nums(st)
+
+
+class WhichCornersTests(unittest.TestCase):
+    """Which modes get the Lynx boxes and which keep the old text."""
+
+    def setUp(self):
+        self.ns, self.cls, self.state, _ = load()
+        self.o = self.cls()
+
+    def boxes(self, **st):
+        self.state.clear()
+        self.state.update(st)
+        return self.o._corner_boxes_apply()
+
+    def test_rf_gets_the_boxes(self):
+        self.assertTrue(self.boxes(mode="rf", online=True))
+
+    def test_a_stream_gets_the_boxes(self):
+        self.assertTrue(self.boxes(mode="stream"))
+
+    def test_a_stream_needs_no_tuner(self):
+        """A stream plays with the Picotuner switched off altogether."""
+        self.assertTrue(self.boxes(mode="stream", online=False))
+
+    def test_idle_gets_the_boxes(self):
+        self.assertTrue(self.boxes(mode="idle", online=True))
+
+    def test_an_offline_picotuner_keeps_its_message(self):
+        """The old corner says "Picotuner offline", which matters more
+        than an empty box."""
+        self.assertFalse(self.boxes(mode="rf", online=False))
+        self.assertFalse(self.boxes(mode="idle", online=False))
+
+    def test_dvbt_keeps_the_old_text_for_now(self):
+        self.assertFalse(self.boxes(mode="dvbt", online=True))
+
+    def test_tri_watch_searching_keeps_its_own_layout(self):
+        self.assertFalse(self.boxes(mode="rf", online=True,
+                                    tri_watch_show_searching_rx2=True))
 
 
 class WidthTests(unittest.TestCase):

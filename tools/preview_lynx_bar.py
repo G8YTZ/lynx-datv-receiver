@@ -215,6 +215,8 @@ def main():
                      ("diversity", DIVERSITY),
                      ("diversity-one-down", DIVERSITY_ONE),
                      ("searching", SEARCHING),
+                     ("stream", STREAM),
+                     ("idle", dict(SEARCHING, mode="idle")),
                      ("qo100", dict(LOCKED, downlink_frequency=10491.500,
                                     frequency=741.5))):
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)

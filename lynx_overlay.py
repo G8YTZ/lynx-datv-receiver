@@ -1300,8 +1300,16 @@ def render_callsign_chip(cr, ov, state, cx0, cy0, panel=True):
     if station:
         ov.draw_text(cr, mid, cy0 + 64, station, size=18, align="center",
                      colour=ov.BAR_LABEL)
-    rx = _fit_name_loc(cr, state.get("rx_name"), state.get("rx_locator"),
-                       15, room)
+    if state.get("mode") == "stream":
+        # A stream is not heard at a receiving site; it arrives over a
+        # link. Saying the receiver's own site here would read as the
+        # station having been received off air there.
+        proto = str(state.get("stream_protocol") or "").upper()
+        rx = _fit_name_loc(cr, (proto + " stream") if proto else "Stream",
+                           "", 15, room)
+    else:
+        rx = _fit_name_loc(cr, state.get("rx_name"), state.get("rx_locator"),
+                           15, room)
     if rx:
         ov.draw_text(cr, mid, cy0 + 89, rx, size=15, align="center",
                      colour=ov.BAR_RX)
@@ -1357,6 +1365,22 @@ def _corner_numbers(state):
             return float(v)
         except (TypeError, ValueError):
             return None
+
+    if state.get("mode") == "stream":
+        # A stream has no frequency and no MER. Its rate takes the
+        # frequency's place, and the link and codecs - what the old
+        # top-left corner showed for a stream - take the two lines.
+        rate = num(state.get("stream_bitrate_kbps"))
+        big = ("%.2f Mb/s" % (rate / 1000.0)) if rate else \
+            (str(state.get("stream_protocol") or "STREAM").upper())
+        lines = []
+        if state.get("stream_protocol"):
+            lines.append(("LINK", str(state["stream_protocol"]).upper(), False))
+        codecs = [str(c).upper() for c in (state.get("stream_video_codec"),
+                                           state.get("stream_audio_codec")) if c]
+        if codecs:
+            lines.append(("CODEC", "/".join(codecs), False))
+        return (big, lines, not locked)
 
     lines = []
     if state.get("diversity_enabled"):
@@ -2139,15 +2163,20 @@ class LynxOverlay(Gtk.Window):
         """Whether the top corners are the Lynx boxes or the old text.
 
         The boxes for an RF receiver - local, diversity or Remote -
-        which is what they were designed for. The old text everywhere
-        else, deliberately: DVB-T2, a stream, an offline Picotuner and
-        Tri-Watch's two-receiver searching state each have their own
-        layout there that the boxes were never designed to carry, and
-        replacing a working display with one that drops half of it
-        would be a step backwards.
+        for idle, and for a stream, which carries its rate, link and
+        codecs in them. The old text still for DVB-T2, an offline
+        Picotuner and Tri-Watch's two-receiver searching state, each of
+        which has a layout there the boxes do not yet carry.
         """
-        return (state.get("mode") == "rf" and bool(state.get("online"))
-                and not state.get("tri_watch_show_searching_rx2"))
+        if state.get("tri_watch_show_searching_rx2"):
+            return False
+        mode = state.get("mode")
+        # A stream needs no tuner, so it gets the boxes whatever the
+        # Picotuner is doing. Idle - nothing tuned yet - gets them over
+        # the logo screen, the same as an RF receiver searching.
+        if mode == "stream":
+            return True
+        return mode in ("rf", "idle") and bool(state.get("online"))
 
     def show_lynx_bar(self):
         """Bring it up on demand: the button on the receiver page."""
