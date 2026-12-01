@@ -368,6 +368,17 @@ class DvbtTests(unittest.TestCase):
         self.assertTrue(dim)
         self.assertNotIn("SNQ", self.cells(st))
 
+    def test_searching_shows_nothing_left_over(self):
+        """ATSC at 437 MHz with no signal, after watching a Remote Rx:
+        the bar said "Lenham" and HEVC (1 Dec 2026)."""
+        st = dict(self.T2, dvbt_locked=False, hdhr_lock_mode="",
+                  stream_name="Lenham", stream_video_codec="hevc",
+                  hdhr_service_name="BBC ONE Lon HD")
+        v = self.ns["_source_view"](st)
+        self.assertEqual("", v["callsign"])
+        self.assertEqual("", v["stream_name"])
+        self.assertNotIn("CODEC", self.cells(st))
+
     def test_the_station_name(self):
         v = self.ns["_source_view"](self.T2)
         self.assertEqual("BBC ONE Lon HD", v["callsign"])

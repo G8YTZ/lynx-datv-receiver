@@ -1174,7 +1174,14 @@ def _source_view(state):
         # A broadcast multiplex has no callsign - lynx_app.py refuses to
         # call "BBC ONE Lon HD" one - so its service name stands in, as
         # it did in the old corner.
-        "callsign": call or (state.get("hdhr_service_name") or "").strip(),
+        # Only while locked: searching, the last channel's name would
+        # describe a station that is not there.
+        "callsign": call or ((state.get("hdhr_service_name") or "").strip()
+                             if locked else ""),
+        # The last stream's name - a Remote Rx's, say - is no fallback
+        # for a DVB-T/ATSC callsign (1 Dec 2026: "Lenham" on an ATSC
+        # tune with no signal).
+        "stream_name": "",
         "hdhr_callsign": "",
         "callsign_name": (state.get("hdhr_callsign_name") or "") if call else "",
         "callsign_locator": (state.get("hdhr_callsign_locator") or "") if call else "",
@@ -1183,8 +1190,11 @@ def _source_view(state):
         "modcod": _dvbt_standard(state.get("hdhr_lock_mode"), locked) or None,
         "mer": None, "margin": None, "diversity_enabled": False,
         # The codecs come from what mpv is decoding, which the poll puts
-        # in the stream fields for dvbt as well.
+        # in the stream fields for dvbt as well - and keeps from the last
+        # source, so they count only while locked.
         "codec": None, "audio_codec": None,
+        "stream_video_codec": state.get("stream_video_codec") if locked else "",
+        "stream_audio_codec": state.get("stream_audio_codec") if locked else "",
         "dvbt_view": True,
     })
     return v
