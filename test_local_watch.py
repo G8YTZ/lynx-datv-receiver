@@ -49,6 +49,7 @@ def load():
         "picotuner_state_b": {"locked": False},
         "current_mode": "rf", "tri_watch_enabled": False,
         "tri_watch_target_rcv": 1, "diversity_enabled": False,
+        "diversity_tuned": False,
         "displayed_receiver_id": None, "mpv_running_for_rf": True,
         "rf_tuned_at": 0.0, "_calls": calls,
         "stop_diversity_combiner": lambda: calls.append("stop_div"),
@@ -126,6 +127,20 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(11, self.ns["displayed_receiver_id"])
                 self.assertTrue(self.ns["diversity_enabled"])
                 self.assertEqual([], self.ns["_calls"])
+
+    def test_no_watch_after_a_remote_while_diversity_is_tuned(self):
+        """Diversity, then a Remote Rx (which stops the combining), then
+        Rx 2's Watch gave a lock and no picture. Still greyed until a
+        tune leaves diversity."""
+        self.ns["diversity_tuned"] = True
+        self.ns["picotuner_state_b"]["locked"] = True
+        self.ns["displayed_receiver_id"] = 11
+        for rid in (1, 2):
+            with self.subTest(rid):
+                with self.assertRaises(HTTPException) as e:
+                    self.watch(rid)
+                self.assertEqual(409, e.exception.status_code)
+                self.assertEqual(11, self.ns["displayed_receiver_id"])
 
     # -- the hand-off --
 

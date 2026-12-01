@@ -6151,6 +6151,12 @@ def remote_source_monitor(index: int):
 
 # ── Diversity combiner process management ────────────────────
 diversity_enabled: bool = False
+# The receivers were last TUNED as a diversity pair. Outlives
+# diversity_enabled across a Remote Rx being watched (which stops the
+# combining but tunes nothing), and keeps the local Watch buttons greyed
+# until a tune leaves diversity: Justin, 1 Dec 2026, after watching Rx 2
+# back from a Remote gave a lock and no picture.
+diversity_tuned: bool = False
 
 MAX_DIAGNOSTIC_EVENTS = 200
 diagnostics = {
@@ -9323,6 +9329,8 @@ def get_status():
         ),
         "diversity": {
             "enabled": diversity_enabled,
+            # Tuned as a pair, even while a Remote Rx is watched.
+            "tuned": diversity_tuned,
             # rcv=2's own native status — only meaningful while
             # diversity mode is active, but harmless to include the
             # (idle/offline) values otherwise rather than special-
@@ -12940,6 +12948,7 @@ def tune(req: TuneRequest):
 def _tune_impl(req: TuneRequest):
     global displayed_receiver_id
     global current_mode, current_preset, diversity_enabled, _tune_lock_handed_off
+    global diversity_tuned
     cfg = config['picotuner']
     is_diversity = req.plug.lower() == "diversity"
 
@@ -13081,6 +13090,7 @@ def _tune_impl(req: TuneRequest):
         kill_mpv()
         start_diversity_combiner()
         diversity_enabled = True
+        diversity_tuned = True
     else:
         record_commanded_tune(int(getattr(req, 'rcv', 1) or 1), req.freq,
                               req.sr, req.lnb_lo_khz, req.plug)
@@ -13105,6 +13115,7 @@ def _tune_impl(req: TuneRequest):
             # sockets for no reason.
             stop_diversity_combiner()
         diversity_enabled = False
+        diversity_tuned = False
     
     global rf_tuned_at
     rf_tuned_at = time.time()
@@ -13215,6 +13226,8 @@ def tune_dvbt(req: DvbtTuneRequest):
 def _tune_dvbt_impl(req: DvbtTuneRequest):
     global current_mode, current_preset, displayed_receiver_id
     global diversity_enabled, mpv_running_for_rf, _tune_lock_handed_off
+    global diversity_tuned
+    diversity_tuned = False
 
     # The device that can do this modulation, chosen before anything else
     # so every step below - the cover, the OSD state, the tune, the saved
@@ -14078,6 +14091,8 @@ def _start_stream_impl(req: StreamRequest):
     is_remote_rx = req.url == f"udp://@:{REMOTE_VIDEO_OUT_PORT}"
     if not tri_watch_enabled and not is_remote_rx:
         picotuner_cmd(f"[to@wh] rcv={picotuner_rcv('a')} fplug=a offset=0 freq=0 srate=333")
+        global diversity_tuned
+        diversity_tuned = False
     if not tri_watch_enabled:
         # Same reasoning as the detune above, and as _tune_impl()'s own
         # switching-away-from-diversity branch: a combiner left running
@@ -14307,7 +14322,7 @@ def watch_local_receiver(rid: int):
     # one tuner out of a combined pair, or the pair back from a Remote Rx,
     # both went wrong in testing (an unlocked eye over a good signal, Rx 2
     # marked on screen); a tune is the one clean way out of diversity.
-    if diversity_enabled:
+    if diversity_enabled or diversity_tuned:
         raise HTTPException(status_code=409, detail=DIVERSITY_WATCH_NOTE)
     if rid == 2 and not picotuner_state_b.get("locked"):
         # Outside diversity and Tri-Watch nothing tunes Rx 2, so
@@ -17026,7 +17041,8 @@ function localWatchHtml(rid, s) {
     const bLocked = !!((s.diversity || {}).tuner_b || {}).locked;
     // In diversity there is no Watch: leave diversity first (Justin,
     // 1 Dec 2026). The greyed button carries the note on hover.
-    const why = pair ? 'In diversity mode - leave diversity first (tune a single receiver) to watch one tuner'
+    const divTuned = pair || !!(s.diversity || {}).tuned;
+    const why = divTuned ? 'In diversity mode - leave diversity first (tune a single receiver) to watch one tuner'
               : !rf ? 'Not in RF mode - tune or choose a preset to return to a receiver'
               : (rid === 2 && !bLocked ? 'Rx 2 is not tuned to anything' : '');
     const label = '&#x25B6; Watch';
