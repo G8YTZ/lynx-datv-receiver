@@ -26,7 +26,9 @@ SRC = os.path.join(HERE, "lynx_overlay.py")
 WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers")
 WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
-                "toggle_lynx_bar", "apply_lynx_bar_command")
+                "toggle_lynx_bar", "apply_lynx_bar_command",
+                "_osd_hold_secs", "_osd_alpha", "show_osd", "hide_osd",
+                "toggle_osd", "update_osd", "apply_osd_command")
 
 
 class FakeClock:
@@ -71,7 +73,7 @@ def load():
             body.append(item)
         elif (isinstance(item, ast.Assign) and len(item.targets) == 1
               and isinstance(item.targets[0], ast.Name)
-              and item.targets[0].id.startswith(("LYNX_BAR", "BAR_"))):
+              and item.targets[0].id.startswith(("LYNX_BAR", "LYNX_OSD", "BAR_"))):
             consts[item.targets[0].id] = ast.literal_eval(item.value)
     missing += [m for m in WANT_METHODS
                 if m not in {f.name for f in body}]
@@ -608,6 +610,187 @@ class ButtonTests(unittest.TestCase):
         self.press("wibble")
         self.settle()
         self.assertGreater(self.bar._bar_progress(), 0.9)
+
+
+class BarOffTests(unittest.TestCase):
+    """The Lynx Bar's Off setting: a clean picture at home."""
+
+    def setUp(self):
+        self.ns, self.cls, self.state, self.clock = load()
+        self.bar = self.cls()
+        self.state.update({"locked": False, "lynx_bar_secs": -1})
+
+    def test_off_means_a_new_station_raises_nothing(self):
+        self.state.update({"locked": True, "callsign": "G8YTZ"})
+        self.bar.update_lynx_bar()
+        self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
+        self.assertEqual(0.0, self.bar._bar_progress())
+
+    def test_the_button_still_works_when_off(self):
+        self.bar.show_lynx_bar()
+        self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
+        self.assertAlmostEqual(1.0, self.bar._bar_progress(), places=2)
+
+    def test_brought_up_by_hand_when_off_it_does_not_stick(self):
+        """Off must not be read as "keep it up" - which is exactly what
+        the old clamp to zero would have done with -1."""
+        self.bar.show_lynx_bar()
+        self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS * 2
+                           + self.cls.LYNX_BAR_ON_DEMAND_SECS + 0.1)
+        self.assertEqual(0.0, self.bar._bar_progress())
+
+
+class OsdTests(unittest.TestCase):
+    """The rest of the on-screen display: corners, PPM, magic eye."""
+
+    def setUp(self):
+        self.ns, self.cls, self.state, self.clock = load()
+        self.osd = self.cls()
+        self.state.update({"locked": False, "osd_secs": 0,
+                           "osd_cmd": {"token": 0, "action": "toggle"}})
+        self.osd.apply_osd_command()            # adopt the token silently
+        self.F = self.cls.LYNX_OSD_FADE_SECS
+
+    def station(self, call="G8YTZ"):
+        self.state.update({"locked": True, "callsign": call})
+        self.osd.update_osd()
+
+    def press(self, action="toggle"):
+        t = self.state["osd_cmd"]["token"] + 1
+        self.state["osd_cmd"] = {"token": t, "action": action}
+        self.osd.apply_osd_command()
+
+    # -- Always, the default --
+
+    def test_always_is_up_from_the_start(self):
+        """The default, so an existing receiver looks exactly as it
+        did before this setting existed."""
+        self.assertEqual(1.0, self.osd._osd_alpha())
+
+    def test_always_stays_up(self):
+        self.station()
+        self.clock.advance(3600)
+        self.assertEqual(1.0, self.osd._osd_alpha())
+
+    def test_a_new_station_on_always_does_not_flicker(self):
+        """Re-showing something already fully up must not restart its
+        fade-in from zero."""
+        self.station("G8YTZ")
+        self.clock.advance(5)
+        self.station("G4KLB")
+        self.assertGreater(self.osd._osd_alpha(), 0.99)
+
+    def test_always_can_be_sent_away_by_hand(self):
+        self.press()
+        self.clock.advance(self.F + 0.05)
+        self.assertEqual(0.0, self.osd._osd_alpha())
+        self.clock.advance(600)
+        self.assertEqual(0.0, self.osd._osd_alpha(),
+                         "sent away by hand, it stays away")
+
+    def test_sent_away_on_always_a_new_station_brings_it_back(self):
+        self.press()
+        self.clock.advance(self.F + 0.05)
+        self.station()
+        self.clock.advance(self.F)
+        self.assertGreater(self.osd._osd_alpha(), 0.99)
+
+    def test_it_fades_rather_than_vanishing(self):
+        self.press()
+        self.clock.advance(self.F / 2)
+        a = self.osd._osd_alpha()
+        self.assertGreater(a, 0.05)
+        self.assertLess(a, 0.95)
+
+    # -- a timeout --
+
+    def test_a_timeout_fades_it_after_a_new_station(self):
+        self.state["osd_secs"] = 15
+        self.station()
+        self.clock.advance(self.F + 14.5)
+        self.assertGreater(self.osd._osd_alpha(), 0.9, "too early")
+        self.clock.advance(0.5 + self.F + 0.05)
+        self.assertEqual(0.0, self.osd._osd_alpha(), "too late")
+
+    def test_with_a_timeout_it_rests_hidden(self):
+        """Once its time is up it stays down; it does not fall back to
+        the Always behaviour of being up by default."""
+        self.state["osd_secs"] = 8
+        self.station()
+        self.clock.advance(60)
+        self.assertEqual(0.0, self.osd._osd_alpha())
+        self.osd.update_osd()                    # same station, polled again
+        self.assertEqual(0.0, self.osd._osd_alpha())
+
+    def test_each_timeout_is_honoured(self):
+        for secs in (8, 15, 30, 60):
+            with self.subTest(secs):
+                ns, cls, state, clock = load()
+                o = cls()
+                state.update({"locked": True, "callsign": "G8YTZ",
+                              "osd_secs": secs})
+                o.update_osd()
+                F = cls.LYNX_OSD_FADE_SECS
+                clock.advance(F + secs - 0.5)
+                self.assertGreater(o._osd_alpha(), 0.5, "too early")
+                clock.advance(1.0 + F)
+                self.assertEqual(0.0, o._osd_alpha(), "too late")
+
+    # -- Off --
+
+    def test_off_is_a_clean_picture(self):
+        self.state["osd_secs"] = -1
+        self.assertEqual(0.0, self.osd._osd_alpha())
+        self.station()
+        self.clock.advance(self.F)
+        self.assertEqual(0.0, self.osd._osd_alpha(),
+                         "a new station must not bring it back when Off")
+
+    def test_off_the_button_brings_it_up_for_a_while(self):
+        self.state["osd_secs"] = -1
+        self.press()
+        self.clock.advance(self.F)
+        self.assertGreater(self.osd._osd_alpha(), 0.99)
+        self.clock.advance(self.cls.LYNX_OSD_ON_DEMAND_SECS + self.F + 0.05)
+        self.assertEqual(0.0, self.osd._osd_alpha(), "it must not stick")
+
+    # -- the button --
+
+    def test_one_press_acts_once(self):
+        self.state["osd_secs"] = -1
+        self.press()
+        for _ in range(20):
+            self.osd.apply_osd_command()
+            self.clock.advance(0.1)
+        self.assertGreater(self.osd._osd_alpha(), 0.99)
+
+    def test_a_restarted_overlay_does_not_act_on_an_old_press(self):
+        ns, cls, state, clock = load()
+        state.update({"osd_secs": 0, "osd_cmd": {"token": 9, "action": "toggle"}})
+        o = cls()
+        o.apply_osd_command()
+        self.assertEqual(1.0, o._osd_alpha())
+
+    def test_caught_mid_fade_it_comes_back_from_where_it_is(self):
+        self.press()                               # start fading out
+        self.clock.advance(self.F / 2)
+        mid = self.osd._osd_alpha()
+        self.press()                               # and bring it back
+        self.assertAlmostEqual(mid, self.osd._osd_alpha(), delta=0.15)
+        self.clock.advance(self.F)
+        self.assertGreater(self.osd._osd_alpha(), 0.99)
+
+    def test_rubbish_settings_fall_back(self):
+        for bad in (None, "", "soon", float("nan")):
+            with self.subTest(bad):
+                self.state["osd_secs"] = bad
+                self.assertEqual(0.0, self.osd._osd_hold_secs())
+
+    def test_rubbish_commands_do_not_crash(self):
+        for bad in (None, {}, {"token": None}, {"token": 5, "action": "wibble"}):
+            with self.subTest(bad):
+                self.state["osd_cmd"] = bad
+                self.osd.apply_osd_command()
 
 
 if __name__ == "__main__":

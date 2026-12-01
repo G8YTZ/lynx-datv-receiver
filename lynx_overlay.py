@@ -387,6 +387,10 @@ state = {
     # before the first poll returns, has something sane to read.
     "lynx_bar_secs": 15,
     "lynx_bar_cmd": None,
+    # The on-screen display's own timeout and Screen button, the same
+    # way: 0 Always, N seconds, -1 Off.
+    "osd_secs": 0,
+    "osd_cmd": None,
     # The other half of the configured Pathfinder window - see
     # _cover_max_secs(). Defaults to 30 if the API doesn't provide it
     # (an older lynx_app.py).
@@ -963,6 +967,8 @@ def poll_status():
             # sends neither.
             state["lynx_bar_secs"] = lynx.get('lynx_bar_secs', 15)
             state["lynx_bar_cmd"] = lynx.get('lynx_bar_cmd')
+            state["osd_secs"] = lynx.get('osd_secs', 0)
+            state["osd_cmd"] = lynx.get('osd_cmd')
             state["squeak"] = lynx.get('squeak')
             # tri_watch's "someone else wants in" notification - the
             # backend already handles its own expiry (get_notification()
@@ -1809,18 +1815,31 @@ class LynxOverlay(Gtk.Window):
         # so they are never suppressed, and the bar is sized to span
         # the gap between them rather than cover them.
         self.apply_lynx_bar_command()
+        self.apply_osd_command()
         self.update_lynx_bar()
+        self.update_osd()
         bar_up = False
         if not showing_map:
             bar_up = self.draw_lynx_bar(cr, width, height)
-            if not bar_up:
-                if self._corner_boxes_apply():
-                    render_corner_boxes(cr, width, height, state, self)
-                else:
-                    self.draw_top_right(cr, width, height)
-                    self.draw_top_left(cr, width, height)
-            self.draw_bottom_left(cr, width, height)
-            self.draw_bottom_right(cr, width, height)
+            # The rest of the display fades as ONE layer, drawn into a
+            # group and painted at its alpha, so the corners, the PPM
+            # and the eye go together rather than each at its own rate.
+            osd = self._osd_alpha()
+            if osd > 0.001:
+                faded = osd < 0.999
+                if faded:
+                    cr.push_group()
+                if not bar_up:
+                    if self._corner_boxes_apply():
+                        render_corner_boxes(cr, width, height, state, self)
+                    else:
+                        self.draw_top_right(cr, width, height)
+                        self.draw_top_left(cr, width, height)
+                self.draw_bottom_left(cr, width, height)
+                self.draw_bottom_right(cr, width, height)
+                if faded:
+                    cr.pop_group_to_source()
+                    cr.paint_with_alpha(osd)
         # The tri_watch bubble is NOT suppressed - someone waiting to
         # get in matters more than finishing the card, and it is drawn
         # over the middle-right where the card has no text of its own.
@@ -1845,6 +1864,14 @@ class LynxOverlay(Gtk.Window):
     # monospace values, which is what every other Lynx surface does.
 
     LYNX_BAR_SLIDE_SECS = 0.42      # the Apple TV's is quick; slower reads as sluggish
+    # With the bar set to Off it never rises on its own, but the button
+    # still brings it up - for this long, so it never sticks.
+    LYNX_BAR_ON_DEMAND_SECS = 15.0
+    # The on-screen display (corner boxes, PPM, magic eye) fades rather
+    # than slides: it is spread over the whole picture, and a fade is
+    # the one motion that reads the same in every corner at once.
+    LYNX_OSD_FADE_SECS = 0.6
+    LYNX_OSD_ON_DEMAND_SECS = 15.0
     LYNX_BAR_HEIGHT = 128
     LYNX_BAR_BOTTOM_GAP = 38        # clear of the screen edge when up
     LYNX_BAR_SIDE_GAP = 208         # clear of the PPM meter and the magic eye
@@ -1867,11 +1894,15 @@ class LynxOverlay(Gtk.Window):
     def _bar_hold_secs(self):
         """How long it stays up once risen. 0 means permanently, which
         is a fair choice for somebody watching a repeater's input
-        rather than a programme."""
+        rather than a programme. Negative means Off: it never rises on
+        its own, for somebody who wants a clean picture at home."""
         try:
-            return max(0.0, float(state.get("lynx_bar_secs", 15)))
+            v = float(state.get("lynx_bar_secs", 15))
         except (TypeError, ValueError):
             return 15.0
+        if v != v:                      # NaN
+            return 15.0
+        return -1.0 if v < 0 else v
 
     def _bar_progress(self):
         """0 hidden, 1 fully up. Eased, so it does not arrive with a
@@ -1886,6 +1917,9 @@ class LynxOverlay(Gtk.Window):
         rise = min(1.0, age / self.LYNX_BAR_SLIDE_SECS)
         hide_at = getattr(self, "_bar_hide_at", None)
         hold = self._bar_hold_secs()
+        if hold < 0:
+            # Off, but brought up by hand: a fixed stay, never "for ever".
+            hold = self.LYNX_BAR_ON_DEMAND_SECS
         if hide_at is not None:
             # Sent away by hand. Beats the auto-hide, including "keep it
             # up" - somebody pressing the button has said what they want
@@ -1924,8 +1958,118 @@ class LynxOverlay(Gtk.Window):
         sig = self._bar_trigger_signature()
         if sig != getattr(self, "_bar_last_sig", None):
             self._bar_last_sig = sig
-            if sig is not None:
+            # Off means off: a new station is noted but raises nothing.
+            if sig is not None and self._bar_hold_secs() >= 0:
                 self._bar_shown_at = time.monotonic()
+                self._bar_hide_at = None
+
+    # ── The on-screen display: its own timeout ─────────────────
+    #
+    # Everything that stays on the picture while the bar is down: the
+    # corner boxes (or the old text corners for DVB-T2 and streams),
+    # the PPM meter and the magic eye. Its own setting, separate from
+    # the bar's, because they answer different questions: the bar is
+    # "who's this?", the rest is the instruments - and at home, as
+    # G8KOE put it, all of it can get between you and the station.
+    #
+    #   0   Always (the default - nobody's screen changes unasked)
+    #   N   fade out N seconds after a new station or a button press
+    #  -1   Off: a clean picture, until the button asks for it
+
+    def _osd_hold_secs(self):
+        try:
+            v = float(state.get("osd_secs", 0))
+        except (TypeError, ValueError):
+            return 0.0
+        if v != v:                      # NaN
+            return 0.0
+        return -1.0 if v < 0 else v
+
+    def _osd_alpha(self):
+        """0 gone, 1 fully there; eased either way."""
+        now = time.monotonic()
+        fade = self.LYNX_OSD_FADE_SECS
+        hold = self._osd_hold_secs()
+        shown = getattr(self, "_osd_shown_at", None)
+        hide_at = getattr(self, "_osd_hide_at", None)
+        if hide_at is not None:
+            a = 1.0 - (now - hide_at) / fade
+            if a <= 0.0:
+                self._osd_hide_at = None
+                self._osd_shown_at = None
+                self._osd_dismissed = True
+                return 0.0
+            a = min(1.0, a)
+            return a * a * (3.0 - 2.0 * a)
+        if shown is None:
+            # Never shown, or its time ran out. On "Always" that is the
+            # resting state, so it is up - unless sent away by hand.
+            if hold == 0 and not getattr(self, "_osd_dismissed", False):
+                return 1.0
+            return 0.0
+        age = max(0.0, now - shown)
+        rise = min(1.0, age / fade)
+        if hold == 0:
+            fall = 1.0
+        else:
+            stay = hold if hold > 0 else self.LYNX_OSD_ON_DEMAND_SECS
+            fall = 1.0 - max(0.0, min(1.0, (age - fade - stay) / fade))
+            if fall <= 0.0:
+                self._osd_shown_at = None
+                self._osd_dismissed = True
+                return 0.0
+        t = min(rise, fall)
+        return t * t * (3.0 - 2.0 * t)
+
+    def show_osd(self):
+        """Bring it up, or restart its timer if it is already up -
+        without dipping first, which would read as a flicker."""
+        now = time.monotonic()
+        # Where it is NOW, fading or not: caught half-way out, it comes
+        # back from half-way rather than snapping to nothing first.
+        current = self._osd_alpha()
+        self._osd_hide_at = None
+        self._osd_dismissed = False
+        # Start the rise from where it already is.
+        self._osd_shown_at = now - self.LYNX_OSD_FADE_SECS * current
+
+    def hide_osd(self):
+        a = self._osd_alpha()
+        if a <= 0.0 or getattr(self, "_osd_hide_at", None) is not None:
+            self._osd_dismissed = True
+            return
+        # Fade from where it is, not from full.
+        self._osd_hide_at = time.monotonic() - self.LYNX_OSD_FADE_SECS * (1.0 - a)
+
+    def toggle_osd(self):
+        up = (self._osd_alpha() > 0.001
+              and getattr(self, "_osd_hide_at", None) is None)
+        if up:
+            self.hide_osd()
+        else:
+            self.show_osd()
+
+    def update_osd(self):
+        """A new station brings the display back - unless it is Off,
+        which means a clean picture until somebody asks."""
+        sig = self._bar_trigger_signature()
+        if sig != getattr(self, "_osd_last_sig", None):
+            self._osd_last_sig = sig
+            if sig is not None and self._osd_hold_secs() >= 0:
+                self.show_osd()
+
+    def apply_osd_command(self):
+        """The Screen button, by the same token scheme as the bar's."""
+        cmd = state.get("osd_cmd") or {}
+        token = cmd.get("token")
+        if token is None or token == getattr(self, "_osd_cmd_token", None):
+            return
+        seen_before = hasattr(self, "_osd_cmd_token")
+        self._osd_cmd_token = token
+        if not seen_before:
+            return
+        {"show": self.show_osd, "hide": self.hide_osd}.get(
+            cmd.get("action"), self.toggle_osd)()
 
     def _corner_boxes_apply(self):
         """Whether the top corners are the Lynx boxes or the old text.
