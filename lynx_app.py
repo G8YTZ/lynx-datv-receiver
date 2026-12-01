@@ -13472,10 +13472,18 @@ def api_programmes():
     finds it on air. A restart's moment without tracks is covered too."""
     progs = mpv_programmes()
     key = _programme_key_str()
+    station = _programme_station()
     known = _programmes_known().get(key) or []
+    # Remembered for a frequency, but only the station heard there can
+    # vouch for it: 1 Dec 2026, a single-programme station on 437 MHz
+    # was offered the two programmes of the GB3OO test sent on the same
+    # frequency earlier. Another callsign, or none yet, and the memory
+    # does not apply; mpv's own list still does.
+    if (_programmes_cache or {}).get(key, {}).get("station", "") != station:
+        known = []
     if len(progs) >= 2 and (_programmes_strip(progs) != known or
                             time.time() - (_programmes_cache or {}).get(key, {}).get("seen", 0) > 3600):
-        _programmes_remember(key, progs)
+        _programmes_remember(key, progs, station)
         known = _programmes_strip(progs)
     if len(progs) < len(known):
         on = {x["program"] for x in progs}
@@ -13517,10 +13525,21 @@ def _programmes_strip(progs: list) -> list:
             for x in progs]
 
 
-def _programmes_remember(key: str, progs: list):
+def _programme_station() -> str:
+    """The callsign of what is on screen, "" for a stream or when none
+    has been decoded. Stored with a remembered programme list, which is
+    only trusted again for the same station."""
+    if current_mode != "rf":
+        return ""
+    st = receiver_state(active_receiver_id() or 1) or {}
+    return (st.get("callsign") or "").strip().upper()
+
+
+def _programmes_remember(key: str, progs: list, station: str = ""):
     _programmes_known()                       # loads, and drops the expired
     known = _programmes_cache
-    known[key] = {"programmes": _programmes_strip(progs), "seen": time.time()}
+    known[key] = {"programmes": _programmes_strip(progs), "seen": time.time(),
+                  "station": station}
     try:
         PROGRAMMES_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = PROGRAMMES_PATH.with_suffix(".tmp")
