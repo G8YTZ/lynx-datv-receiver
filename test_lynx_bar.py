@@ -23,13 +23,15 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "lynx_overlay.py")
 
-WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space")
+WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space",
+              "_dvbt_standard", "_source_view")
 WANT_CONSTS = ("UI_W", "UI_H", "UI_SIZE", "UI_FULL_SIZE_LINES")
 WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
                 "toggle_lynx_bar", "apply_lynx_bar_command",
                 "_osd_hold_secs", "_osd_alpha", "show_osd", "hide_osd",
-                "toggle_osd", "update_osd", "apply_osd_command")
+                "toggle_osd", "update_osd", "apply_osd_command",
+                "_corner_boxes_apply", "_is_news", "_raise_bar")
 
 
 class FakeClock:
@@ -260,11 +262,241 @@ class CornerTests(unittest.TestCase):
         self.assertTrue(dim)
         self.assertEqual([], lines)
 
+    STREAM = {"mode": "stream", "locked": True, "stream_name": "Lenham",
+              "stream_protocol": "srt", "stream_bitrate_kbps": 610,
+              "stream_video_codec": "h265", "stream_audio_codec": "aac"}
+
+    def test_a_stream_shows_its_rate_link_and_codecs(self):
+        """What the old top-left corner showed for a stream, in the box:
+        the rate where a frequency would be, then link and codecs."""
+        big, lines, dim = self.nums(self.STREAM)
+        self.assertEqual("0.61 Mb/s", big)
+        self.assertEqual([("LINK", "SRT", False), ("CODEC", "H265/AAC", False)],
+                         lines)
+        self.assertFalse(dim)
+
+    def test_a_stream_is_not_dimmed_by_the_picotuner(self):
+        """The Picotuner is off, or searching, while a stream plays."""
+        _b, lines, dim = self.nums(dict(self.STREAM, locked=False))
+        self.assertFalse(dim)
+        self.assertFalse(any(l[2] for l in lines))
+
+    def test_a_stream_with_no_rate_yet_says_its_link(self):
+        big, _l, _d = self.nums(dict(self.STREAM, stream_bitrate_kbps=None))
+        self.assertEqual("SRT", big)
+
+    def test_a_stream_never_shows_a_frequency_or_mer(self):
+        """Left over from the last RF tune, they would describe a
+        different source entirely."""
+        st = dict(self.STREAM, frequency=438.021, mer=23.4, margin=17.0)
+        big, lines, _d = self.nums(st)
+        self.assertNotIn("MHz", big)
+        self.assertNotIn("MER/D", [l[0] for l in lines])
+
     def test_nothing_known_is_not_a_crash(self):
         for st in ({}, {"frequency": "rubbish"}, {"mer": "x", "margin": "y"},
-                   {"diversity_enabled": True}):
+                   {"diversity_enabled": True}, {"mode": "stream"},
+                   {"mode": "stream", "stream_bitrate_kbps": "lots"}):
             with self.subTest(st):
                 self.nums(st)
+
+
+class DvbtTests(unittest.TestCase):
+    """DVB-T and ATSC from the HDHomeRun. Both are mode "dvbt".
+
+    The bug these pin down: the graphics read "frequency", "mer" and
+    "locked", which are the PICOTUNER's, so an HDHomeRun picture got
+    the Picotuner's last frequency, symbol rate and lock in the bar.
+    """
+
+    def setUp(self):
+        self.ns, self.cls, self.state, _ = load()
+
+    # The Picotuner's leftovers, which must never show.
+    PICO = {"locked": False, "frequency": 741.5, "downlink_frequency": 10491.5,
+            "sr_ks": 333, "modcod": "QPSK 2/3", "mer": 9.1, "margin": 3.2,
+            "callsign": "G8YTZ", "online": True}
+    T2 = dict(PICO, mode="dvbt", dvbt_locked=True,
+              hdhr_frequency_hz=530000000, hdhr_lock_mode="t8dvbt2",
+              dvbt_snq=87, dvbt_seq=100, hdhr_bitrate_bps=40200000,
+              hdhr_service_name="BBC ONE Lon HD",
+              stream_video_codec="H264", stream_audio_codec="AAC")
+
+    def cells(self, st):
+        return dict((c[0], c[1]) for c in self.ns["_bar_cells"](st))
+
+    def test_the_standard_names(self):
+        f = self.ns["_dvbt_standard"]
+        self.assertEqual("DVB-T2 8 MHz", f("t8dvbt2"))
+        self.assertEqual("DVB-T 8 MHz", f("t8dvbt"))
+        self.assertEqual("DVB-T 7 MHz", f("t7dvbt"))
+        self.assertEqual("ATSC 3.0 6 MHz", f("atsc3"))
+        self.assertEqual("ATSC 1.0 6 MHz", f("8vsb"))
+        self.assertEqual("8 MHz", f("t8dvbt2", locked=False))
+        self.assertEqual("", f(""))
+        self.assertEqual("", f(None))
+
+    def test_the_bar_shows_the_hdhomerun_not_the_picotuner(self):
+        c = self.cells(self.T2)
+        self.assertEqual("530.000 MHz", c["FREQUENCY"])
+        self.assertEqual("DVB-T2 8 MHz", c["MODE"])
+        self.assertEqual("40.2 Mb/s", c["RATE"])
+        self.assertEqual("87 %", c["SNQ"])
+        self.assertEqual("100 %", c["SEQ"])
+        self.assertEqual("H264/AAC", c["CODEC"])
+        for gone in ("SYMBOL RATE", "MER", "MARGIN"):
+            self.assertNotIn(gone, c)
+
+    def test_the_bar_is_not_dimmed_by_the_picotuner(self):
+        dims = [c[2] for c in self.ns["_bar_cells"](self.T2)]
+        self.assertFalse(any(dims))
+
+    def test_atsc(self):
+        st = dict(self.T2, hdhr_lock_mode="atsc3", hdhr_frequency_hz=599000000)
+        c = self.cells(st)
+        self.assertEqual("599.000 MHz", c["FREQUENCY"])
+        self.assertEqual("ATSC 3.0 6 MHz", c["MODE"])
+        st = dict(st, hdhr_lock_mode="8vsb")
+        self.assertEqual("ATSC 1.0 6 MHz", self.cells(st)["MODE"])
+
+    def test_the_corner_box(self):
+        big, lines, dim = self.ns["_corner_numbers"](self.T2)
+        self.assertEqual("530.000 MHz", big)
+        self.assertEqual([("MODE", "DVB-T2 8 MHz", False),
+                          ("SNQ/SEQ", "87/100 %", False)], lines)
+        self.assertFalse(dim)
+
+    def test_searching(self):
+        st = dict(self.T2, dvbt_locked=False, dvbt_snq=0, dvbt_seq=0)
+        big, lines, dim = self.ns["_corner_numbers"](st)
+        self.assertEqual("530.000 MHz", big)
+        self.assertEqual([("MODE", "8 MHz", True)], lines)
+        self.assertTrue(dim)
+        self.assertNotIn("SNQ", self.cells(st))
+
+    def test_searching_shows_nothing_left_over(self):
+        """ATSC at 437 MHz with no signal, after watching a Remote Rx:
+        the bar said "Lenham" and HEVC (1 Dec 2026)."""
+        st = dict(self.T2, dvbt_locked=False, hdhr_lock_mode="",
+                  stream_name="Lenham", stream_video_codec="hevc",
+                  hdhr_service_name="BBC ONE Lon HD")
+        v = self.ns["_source_view"](st)
+        self.assertEqual("", v["callsign"])
+        self.assertEqual("", v["stream_name"])
+        self.assertNotIn("CODEC", self.cells(st))
+
+    def test_searching_keeps_the_width_it_was_tuned_to(self):
+        """The device's lock mode drops to "none" a second after an
+        unlocked tune, and the bandwidth went with it."""
+        st = dict(self.T2, dvbt_locked=False, hdhr_lock_mode="none",
+                  hdhr_tuned_mode="atsc3")
+        self.assertEqual("6 MHz", self.cells(st)["MODE"])
+        st = dict(st, hdhr_tuned_mode="")
+        self.assertNotIn("MODE", self.cells(st))
+        self.assertEqual("", self.ns["_dvbt_standard"]("none"))
+
+    def test_the_station_name(self):
+        v = self.ns["_source_view"](self.T2)
+        self.assertEqual("BBC ONE Lon HD", v["callsign"])
+        self.assertEqual("", v["callsign_locator"])
+        st = dict(self.T2, hdhr_callsign="G4XYZ", hdhr_callsign_name="Fred",
+                  hdhr_callsign_locator="IO91")
+        v = self.ns["_source_view"](st)
+        self.assertEqual(("G4XYZ", "Fred", "IO91"),
+                         (v["callsign"], v["callsign_name"],
+                          v["callsign_locator"]))
+
+    def test_the_new_station_trigger_follows_the_hdhomerun(self):
+        o = self.cls()
+        self.state.clear()
+        self.state.update(self.T2)
+        self.assertEqual((("dvbt", 530000000), "BBC ONE Lon HD"),
+                         o._bar_trigger_signature())
+        self.state["dvbt_locked"] = False
+        self.state["locked"] = True          # the Picotuner, irrelevant
+        self.assertEqual((("dvbt", 530000000), None),
+                         o._bar_trigger_signature())
+
+    def test_a_stream_raises_the_bar_with_the_picotuner_off(self):
+        """G8KOE-style: the bar is down, a stream is chosen. The
+        Picotuner is not locked - it is not in use - and that must not
+        stop the stream counting as a new station."""
+        o = self.cls()
+        self.state.clear()
+        self.state.update({"mode": "stream", "locked": False,
+                           "stream_name": "Lenham"})
+        self.assertEqual((("stream", "Lenham"), "Lenham"),
+                         o._bar_trigger_signature())
+
+    def test_an_old_stream_name_never_names_a_tuner(self):
+        """lynx_app.py keeps the last stream's name, and choosing a
+        Remote Rx plays a stream named after it. Back on the Picotuner
+        and searching, that name was in the callsign box."""
+        v = self.ns["_source_view"]({"mode": "rf", "locked": False,
+                                     "stream_name": "Lenham Remote Rx"})
+        self.assertEqual("", v["stream_name"])
+        o = self.cls()
+        self.state.clear()
+        self.state.update({"mode": "rf", "locked": True, "callsign": "",
+                           "stream_name": "Lenham Remote Rx"})
+        self.assertNotIn("Lenham", str(o._bar_trigger_signature()))
+
+    def test_other_modes_are_untouched(self):
+        st = dict(self.PICO, mode="rf")
+        self.assertEqual(st, self.ns["_source_view"](st))
+
+    def test_nothing_known_is_not_a_crash(self):
+        for st in ({"mode": "dvbt"},
+                   {"mode": "dvbt", "hdhr_frequency_hz": "x",
+                    "dvbt_snq": "y", "hdhr_bitrate_bps": "z",
+                    "dvbt_locked": True}):
+            with self.subTest(st):
+                self.ns["_bar_cells"](st)
+                self.ns["_corner_numbers"](st)
+
+
+class WhichCornersTests(unittest.TestCase):
+    """Which modes get the Lynx boxes and which keep the old text."""
+
+    def setUp(self):
+        self.ns, self.cls, self.state, _ = load()
+        self.o = self.cls()
+
+    def boxes(self, **st):
+        self.state.clear()
+        self.state.update(st)
+        return self.o._corner_boxes_apply()
+
+    def test_rf_gets_the_boxes(self):
+        self.assertTrue(self.boxes(mode="rf", online=True))
+
+    def test_a_stream_gets_the_boxes(self):
+        self.assertTrue(self.boxes(mode="stream"))
+
+    def test_a_stream_needs_no_tuner(self):
+        """A stream plays with the Picotuner switched off altogether."""
+        self.assertTrue(self.boxes(mode="stream", online=False))
+
+    def test_idle_gets_the_boxes(self):
+        self.assertTrue(self.boxes(mode="idle", online=True))
+
+    def test_an_offline_picotuner_keeps_its_message(self):
+        """The old corner says "Picotuner offline", which matters more
+        than an empty box."""
+        self.assertFalse(self.boxes(mode="rf", online=False))
+        self.assertFalse(self.boxes(mode="idle", online=False))
+
+    def test_dvbt_and_atsc_get_the_boxes(self):
+        self.assertTrue(self.boxes(mode="dvbt", online=True))
+
+    def test_dvbt_needs_no_picotuner(self):
+        """The HDHomeRun is a tuner of its own; the Picotuner can be
+        off altogether."""
+        self.assertTrue(self.boxes(mode="dvbt", online=False))
+
+    def test_tri_watch_searching_keeps_its_own_layout(self):
+        self.assertFalse(self.boxes(mode="rf", online=True,
+                                    tri_watch_show_searching_rx2=True))
 
 
 class WidthTests(unittest.TestCase):
@@ -351,6 +583,18 @@ class WidthTests(unittest.TestCase):
                   mer_a=23.4, mer_b=19.8, margin_a=-2.5, margin_b=-4.5)
         g = self.gap(self.ns["_bar_cells"](st))
         self.assertGreater(g, 26.0, "the widest real signal overflows")
+
+    def test_a_dvbt2_mux_fits(self):
+        st = {"mode": "dvbt", "dvbt_locked": True, "callsign": "G8YTZ",
+              "hdhr_frequency_hz": 690000000, "hdhr_lock_mode": "t8dvbt2",
+              "dvbt_snq": 100, "dvbt_seq": 100, "hdhr_bitrate_bps": 40200000,
+              "hdhr_service_name": "BBC ONE Lon HD",
+              "stream_video_codec": "H264", "stream_audio_codec": "AAC"}
+        for w in (1280, 1920):
+            with self.subTest(w):
+                k, vw, vh = self.ns["_ui_space"](w, w * 9 // 16)
+                g = self.gap(self.ns["_bar_cells"](st), screen_w=vw)
+                self.assertGreater(g, 26.0, "the DVB-T2 row overflows")
 
     def test_it_fits_on_every_screen_size(self):
         """The test that would have caught G8KOE's 720p screen: the
@@ -537,13 +781,88 @@ class TimingTests(unittest.TestCase):
         self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
         self.assertAlmostEqual(1.0, self.bar._bar_progress(), places=2)
 
-    def test_losing_lock_does_not_raise_it(self):
-        """Signals drop all the time. The bar announces arrivals."""
-        self.lock()
-        self.clock.advance(100)
-        self.state["locked"] = False
+    def test_choosing_a_source_raises_it_searching(self):
+        """Justin's "always show the Lynx Bar when searching whatever
+        the source": a stream, a Remote Rx, back to the Picotuner -
+        each says SEARCHING straight away, before anything locks."""
+        self.state.update({"mode": "stream", "stream_name": "BATC",
+                           "locked": True})
         self.bar.update_lynx_bar()
+        self.clock.advance(100)
         self.assertEqual(0.0, self.bar._bar_progress())
+        for change in ({"mode": "rf", "active_receiver": 11,
+                        "locked": False},
+                       {"mode": "rf", "active_receiver": 1,
+                        "locked": False},
+                       {"mode": "dvbt", "hdhr_frequency_hz": 530000000,
+                        "dvbt_locked": False},
+                       {"mode": "stream", "stream_name": "Lenham"}):
+            with self.subTest(change):
+                self.state.update(change)
+                self.bar.update_lynx_bar()
+                self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
+                self.assertAlmostEqual(1.0, self.bar._bar_progress(),
+                                       places=2)
+                self.clock.advance(100)
+
+    def tick(self, secs):
+        """Time passing with the overlay polling, once a second."""
+        for _ in range(int(secs)):
+            self.clock.advance(1.0)
+            self.bar.update_lynx_bar()
+
+    def test_the_idle_screen_keeps_it_up(self):
+        """Justin, 1 Dec 2026: up on the idle screen whatever the
+        timeout, until a signal arrives."""
+        for st in ({"mode": "idle"}, {"mode": "rf", "locked": False},
+                   {"mode": "dvbt", "dvbt_locked": False}):
+            with self.subTest(st):
+                ns, cls, state, clock = load()
+                self.bar, self.clock = cls(), clock
+                state.update(dict(st, lynx_bar_secs=15))
+                self.bar.update_lynx_bar()
+                self.tick(600)
+                self.assertAlmostEqual(1.0, self.bar._bar_progress(), places=2)
+
+    def test_then_times_out_from_the_arrival(self):
+        self.state.update({"mode": "rf", "locked": False})
+        self.bar.update_lynx_bar()
+        self.tick(300)
+        self.lock()
+        self.assertGreater(self.bar._bar_progress(), 0.99,
+                           "it must not drop and slide in again")
+        self.tick(14)
+        self.assertGreater(self.bar._bar_progress(), 0.9)
+        self.tick(5)
+        self.assertEqual(0.0, self.bar._bar_progress())
+
+    def test_put_away_by_hand_it_stays_away(self):
+        self.state.update({"mode": "rf", "locked": False})
+        self.bar.update_lynx_bar()
+        self.tick(5)
+        self.bar.hide_lynx_bar()
+        self.tick(60)
+        self.assertEqual(0.0, self.bar._bar_progress())
+        self.lock()                     # but a station brings it back
+        self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
+        self.assertAlmostEqual(1.0, self.bar._bar_progress(), places=2)
+
+    def test_off_still_means_off_on_the_idle_screen(self):
+        self.state.update({"mode": "rf", "locked": False,
+                           "lynx_bar_secs": -1})
+        self.bar.update_lynx_bar()
+        self.tick(5)
+        self.assertEqual(0.0, self.bar._bar_progress())
+
+    def test_losing_lock_brings_it_up_searching(self):
+        """Lock lost is the idle screen, so the bar comes up for it -
+        and the station coming back does not make it drop and rise."""
+        self.lock()
+        self.tick(100)
+        self.assertEqual(0.0, self.bar._bar_progress())
+        self.state["locked"] = False
+        self.tick(5)
+        self.assertGreater(self.bar._bar_progress(), 0.99)
 
     def test_it_can_be_asked_for(self):
         self.bar.show_lynx_bar()

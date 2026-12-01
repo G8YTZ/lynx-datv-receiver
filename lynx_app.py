@@ -4773,6 +4773,10 @@ _hdhr_features_failed: dict = {}
 # The device Lynx last tuned: the one whose picture is on screen while in
 # DVB-T2 / ATSC 3.0 mode. Set by the tune route.
 hdhr_active_device = None
+# The modulation last tuned on the active device. The device's own
+# lock_mode drops to "none" within a second when nothing locks, so the
+# Lynx Bar lost the channel width it was searching on (1 Dec 2026).
+hdhr_tuned_modulation = ""
 
 
 def hdhr_device_modulations(device_id):
@@ -4878,6 +4882,9 @@ def _hdhr_block(d):
         "online": d["online"],
         "locked": d["locked"],
         "lock_mode": d["lock_mode"],
+        # What was asked for, which holds while nothing is locked.
+        "tuned_mode": (hdhr_tuned_modulation
+                       if d["device_id"] == hdhr_active_device else ""),
         "level": d["signal_strength"],
         "snq": d["signal_quality"],
         "seq": d["symbol_quality"],
@@ -6151,6 +6158,12 @@ def remote_source_monitor(index: int):
 
 # ── Diversity combiner process management ────────────────────
 diversity_enabled: bool = False
+# The receivers were last TUNED as a diversity pair. Outlives
+# diversity_enabled across a Remote Rx being watched (which stops the
+# combining but tunes nothing), and keeps the local Watch buttons greyed
+# until a tune leaves diversity: Justin, 1 Dec 2026, after watching Rx 2
+# back from a Remote gave a lock and no picture.
+diversity_tuned: bool = False
 
 MAX_DIAGNOSTIC_EVENTS = 200
 diagnostics = {
@@ -9323,6 +9336,8 @@ def get_status():
         ),
         "diversity": {
             "enabled": diversity_enabled,
+            # Tuned as a pair, even while a Remote Rx is watched.
+            "tuned": diversity_tuned,
             # rcv=2's own native status — only meaningful while
             # diversity mode is active, but harmless to include the
             # (idle/offline) values otherwise rather than special-
@@ -12911,8 +12926,19 @@ def tune(req: TuneRequest):
     # working fine, since it never touched this lock at all — exactly
     # what was reported after a burst of rapid, overlapping preset/
     # stream switches.
-    global _tune_lock_handed_off, switch_generation
+    global _tune_lock_handed_off, switch_generation, programme_wanted
     switch_generation += 1          # anything still waiting on a picture gives way
+    # A tune from the front panel starts on programme 1, as a television
+    # does on changing channel. The choice used to survive a re-tune to
+    # the same frequency and symbol rate, and 1 Dec 2026 that left mpv
+    # asking for the GB3OO test's programme 2 from a station on 437 MHz
+    # that has no programme 2: no picture at all, and with a programme
+    # chosen the freeze checks stand down, so nothing recovered it. Lynx's
+    # own re-tunes (resume, recovery) do not come through here and keep
+    # the choice.
+    if programme_wanted:
+        print("[programme] tuned by hand - back to programme 1")
+        programme_wanted = None
     if not tune_lock.acquire(timeout=15):
         raise HTTPException(status_code=503, detail="Another tune operation is already in progress — please try again shortly")
     _tune_lock_handed_off = False
@@ -12929,6 +12955,7 @@ def tune(req: TuneRequest):
 def _tune_impl(req: TuneRequest):
     global displayed_receiver_id
     global current_mode, current_preset, diversity_enabled, _tune_lock_handed_off
+    global diversity_tuned
     cfg = config['picotuner']
     is_diversity = req.plug.lower() == "diversity"
 
@@ -13070,6 +13097,7 @@ def _tune_impl(req: TuneRequest):
         kill_mpv()
         start_diversity_combiner()
         diversity_enabled = True
+        diversity_tuned = True
     else:
         record_commanded_tune(int(getattr(req, 'rcv', 1) or 1), req.freq,
                               req.sr, req.lnb_lo_khz, req.plug)
@@ -13093,7 +13121,19 @@ def _tune_impl(req: TuneRequest):
             # output, which would just waste CPU on both Picotuner
             # sockets for no reason.
             stop_diversity_combiner()
+        # Leaving diversity for Rx 1 alone: Rx 2 is detuned, as Rx 1 is
+        # for a stream. Left on the pair's frequency it showed a lock
+        # and offered a Watch that gave no picture (1 Dec 2026). Not
+        # under Tri-Watch, which tunes Rx 2 for itself, and not when it
+        # is Rx 2 being tuned now.
+        if ((diversity_enabled or diversity_tuned) and not tri_watch_enabled
+                and int(getattr(req, 'rcv', 1) or 1) != 2):
+            picotuner_rcv2_cmd(
+                f"[to@wh] rcv={picotuner_rcv('b')} fplug=b offset=0 freq=0 srate=333",
+                cfg)
+            print("[tune] left diversity - Rx 2 detuned")
         diversity_enabled = False
+        diversity_tuned = False
     
     global rf_tuned_at
     rf_tuned_at = time.time()
@@ -13204,6 +13244,8 @@ def tune_dvbt(req: DvbtTuneRequest):
 def _tune_dvbt_impl(req: DvbtTuneRequest):
     global current_mode, current_preset, displayed_receiver_id
     global diversity_enabled, mpv_running_for_rf, _tune_lock_handed_off
+    global diversity_tuned
+    diversity_tuned = False
 
     # The device that can do this modulation, chosen before anything else
     # so every step below - the cover, the OSD state, the tune, the saved
@@ -13211,8 +13253,9 @@ def _tune_dvbt_impl(req: DvbtTuneRequest):
     _dev = hdhr_device_for(req.modulation, req.device_id)
     hdhr_choose_tuner(_dev)
     source = hdhr_source(_dev)
-    global hdhr_active_device
+    global hdhr_active_device, hdhr_tuned_modulation
     hdhr_active_device = _dev
+    hdhr_tuned_modulation = req.modulation
 
     # Lynx is changing source, so whatever was being received is no
     # longer being listened to - same reason and same placement as in
@@ -13460,30 +13503,23 @@ def mpv_programmes() -> list:
                      "playing, from mpv's own tracks. More than one when the "
                      "transmitter sends a second programme (Lynx-Tx's 4K carousel).")
 def api_programmes():
-    """The programmes on what is tuned: mpv's, or the remembered list.
+    """The programmes in what is playing now, from mpv: the picker shows
+    only when there are two or more.
 
-    Remembered per tune, like a television's channel scan, and kept on disk
-    (config/lynx_programmes.json). mpv only knows the programmes it saw in
-    its first second, and a transmitter coming on air starts its second
-    programme a few seconds after the first (Lynx-Tx's carousel), so when a
-    signal returned Lynx offered only programme 1 until a re-tune (10 Nov
-    2026). Lynx for Enigma2 does the same thing by scanning once and zapping
-    by service. Choosing a remembered programme restarts mpv, which by then
-    finds it on air. A restart's moment without tracks is covered too."""
+    Justin's rule (1 Dec 2026): the box appears only when the current
+    stream is sending two programmes. It used to fall back on a list
+    remembered per tune, so that a second programme starting a few
+    seconds after mpv did could still be chosen; tied to the frequency,
+    that offered a GB3OO test's two programmes on a single-programme
+    station on the same frequency. The remembered list is still written
+    (api_programme() can restart mpv onto a programme from it) but is no
+    longer shown."""
     progs = mpv_programmes()
-    key = _programme_key_str()
-    known = _programmes_known().get(key) or []
-    if len(progs) >= 2 and (_programmes_strip(progs) != known or
-                            time.time() - (_programmes_cache or {}).get(key, {}).get("seen", 0) > 3600):
-        _programmes_remember(key, progs)
-        known = _programmes_strip(progs)
-    if len(progs) < len(known):
-        on = {x["program"] for x in progs}
-        sel = next((x["program"] for x in progs if x.get("selected")), None)
-        want = (programme_wanted or {}).get("program")
-        chosen = want or sel or known[0]["program"]
-        progs = [dict(x, selected=(x["program"] == chosen), on_air=(x["program"] in on or None))
-                 for x in known]
+    if len(progs) >= 2:
+        key = _programme_key_str()
+        if (_programmes_strip(progs) != (_programmes_known().get(key) or []) or
+                time.time() - (_programmes_cache or {}).get(key, {}).get("seen", 0) > 3600):
+            _programmes_remember(key, progs, _programme_station())
     return {"programmes": progs}
 
 
@@ -13517,10 +13553,21 @@ def _programmes_strip(progs: list) -> list:
             for x in progs]
 
 
-def _programmes_remember(key: str, progs: list):
+def _programme_station() -> str:
+    """The callsign of what is on screen, "" for a stream or when none
+    has been decoded. Stored with a remembered programme list, which is
+    only trusted again for the same station."""
+    if current_mode != "rf":
+        return ""
+    st = receiver_state(active_receiver_id() or 1) or {}
+    return (st.get("callsign") or "").strip().upper()
+
+
+def _programmes_remember(key: str, progs: list, station: str = ""):
     _programmes_known()                       # loads, and drops the expired
     known = _programmes_cache
-    known[key] = {"programmes": _programmes_strip(progs), "seen": time.time()}
+    known[key] = {"programmes": _programmes_strip(progs), "seen": time.time(),
+                  "station": station}
     try:
         PROGRAMMES_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = PROGRAMMES_PATH.with_suffix(".tmp")
@@ -14055,8 +14102,17 @@ def _start_stream_impl(req: StreamRequest):
     # because the stream happens to be on screen right now. The
     # RF/network bandwidth this normally frees up is a deliberate,
     # accepted trade-off for anyone who's turned this on.
-    if not tri_watch_enabled:
+    # A Remote Rx arrives by this path too, and is NOT a stream in that
+    # sense: it is another receiver, and the local tuners carry on as they
+    # were, so that their Watch buttons can put them straight back on
+    # screen. Detuned, Rx 1 came back from a Remote "on screen" with an
+    # Unlocked magic eye over a good signal, tuned to nothing (1 Dec 2026).
+    is_remote_rx = req.url == f"udp://@:{REMOTE_VIDEO_OUT_PORT}"
+    if not tri_watch_enabled and not is_remote_rx:
         picotuner_cmd(f"[to@wh] rcv={picotuner_rcv('a')} fplug=a offset=0 freq=0 srate=333")
+        global diversity_tuned
+        diversity_tuned = False
+    if not tri_watch_enabled:
         # Same reasoning as the detune above, and as _tune_impl()'s own
         # switching-away-from-diversity branch: a combiner left running
         # with nothing consuming its output reads both Picotuner TS
@@ -14254,15 +14310,18 @@ def select_remote_source(index: int):
     return result
 
 
+DIVERSITY_WATCH_NOTE = ("In diversity mode - leave diversity first (tune a "
+                        "single receiver) to watch one tuner")
+
+
 @app.post("/api/receiver/{rid}/watch", tags=["RF Reception"],
           summary="Put a local receiver on screen",
           description="The local-tuner twin of a Remote Rx's Watch button. "
                       "Switches the picture without retuning anything: the "
                       "tuner keeps doing exactly what it was doing, and mpv "
                       "is pointed at it once its lock is confirmed.\n\n"
-                      "In diversity, Rx 1 and Rx 2 are one receiver as far "
-                      "as the picture goes, so either id brings back the "
-                      "combined pair. Refused under Tri-Watch, which chooses "
+                      "Refused in diversity (leave it first by tuning a "
+                      "single receiver), under Tri-Watch, which chooses "
                       "what is on screen itself, and outside RF mode, where "
                       "returning to a tuner means tuning it.")
 def watch_local_receiver(rid: int):
@@ -14278,13 +14337,18 @@ def watch_local_receiver(rid: int):
         raise HTTPException(status_code=409,
                             detail="Not in RF mode - tune or choose a preset "
                                    "to return to a receiver")
-    if rid == 2 and not diversity_enabled \
-            and not picotuner_state_b.get("locked"):
+    # Justin, 1 Dec 2026: no Watch in diversity - leave it first. Watching
+    # one tuner out of a combined pair, or the pair back from a Remote Rx,
+    # both went wrong in testing (an unlocked eye over a good signal, Rx 2
+    # marked on screen); a tune is the one clean way out of diversity.
+    if diversity_enabled or diversity_tuned:
+        raise HTTPException(status_code=409, detail=DIVERSITY_WATCH_NOTE)
+    if rid == 2 and not picotuner_state_b.get("locked"):
         # Outside diversity and Tri-Watch nothing tunes Rx 2, so
         # watching it would be a cover with nothing behind it.
         raise HTTPException(status_code=409,
                             detail="Rx 2 is not locked on anything")
-    target = 2 if (rid == 2 and not diversity_enabled) else None
+    target = 2 if rid == 2 else None
     if not tune_lock.acquire(timeout=5):
         raise HTTPException(status_code=503,
                             detail="Busy with a tune - try again")
@@ -16994,12 +17058,19 @@ function localWatchHtml(rid, s) {
     }
     if (triWatch) return '';
     const bLocked = !!((s.diversity || {}).tuner_b || {}).locked;
-    const why = !rf ? 'Not in RF mode - tune or choose a preset to return to a receiver'
-              : (rid === 2 && !pair && !bLocked ? 'Rx 2 is not tuned to anything' : '');
-    const label = pair ? '&#x25B6; Watch A+B' : '&#x25B6; Watch';
+    // In diversity there is no Watch: leave diversity first (Justin,
+    // 1 Dec 2026). The greyed button carries the note on hover.
+    const divTuned = pair || !!(s.diversity || {}).tuned;
+    const why = divTuned ? 'In diversity mode - leave diversity first (tune a single receiver) to watch one tuner'
+              : !rf ? 'Not in RF mode - tune or choose a preset to return to a receiver'
+              : (rid === 2 && !bLocked ? 'Rx 2 is not tuned to anything' : '');
+    const label = '&#x25B6; Watch';
+    // The note goes on a wrapper: Bootstrap gives a disabled button
+    // pointer-events: none, so a title on the button itself never shows.
     return why
-        ? '<button class="btn btn-sm btn-outline-secondary py-0 px-2" ' + style
-          + ' disabled title="' + why + '">' + label + '</button>'
+        ? '<span title="' + why + '" style="float:right; margin-right:8px; cursor:help;">'
+          + '<button class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75em;"'
+          + ' disabled>' + label + '</button></span>'
         : '<button class="btn btn-sm btn-outline-success py-0 px-2" ' + style
           // stopPropagation: a click on the button must not also open
           // or shut the panel it sits on.
@@ -17023,8 +17094,9 @@ function remoteWatchHtml(rem, s) {
               : (!rem.online ? 'Not heard from'
                  : (live ? '' : 'No video arriving yet'));
     return why
-        ? '<button class="btn btn-sm btn-outline-secondary py-0 px-2" ' + style
-          + ' disabled title="' + why + '">&#x25B6; Watch</button>'
+        ? '<span title="' + why + '" style="float:right; margin-right:8px; cursor:help;">'
+          + '<button class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75em;"'
+          + ' disabled>&#x25B6; Watch</button></span>'
         : '<button class="btn btn-sm btn-outline-success py-0 px-2" ' + style
           + ' onclick="event.stopPropagation(); playSlave(' + rem.index + ')">'
           + '&#x25B6; Watch</button>';

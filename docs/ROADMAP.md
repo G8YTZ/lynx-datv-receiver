@@ -27,7 +27,7 @@ From a receiver at the repeater site, so Lynx-Tx becomes a repeater: receive, SR
 - **Lynx-Tx's stream input:** Takes SRT; sound as AC-3 that follows its source (2.0 for stereo, 5.1 only for 5.1).
 - **Lynx-Tx SRT out while transmitting:** A copy of the on-air multiplex, tapped from the chain over local UDP so it can never hold up the transmission.
 - **Receiver, later:** "Received stream, untouched" over SRT (4K on a Pi, AC-3 as sent, both programmes); the overlay as data in the stream for the Tx to draw its own; two tuners as two SRT feeds for picture in picture; a lip-sync measurement (flash and bleep from the Tx, measured at the SRT output); a relay such as MediaMTX for more than one viewer.
-- **OSD revamp:** The overlay restyled like the Lynx bar, shown on each new transmission and hidden after 8, 15, 30 or 60 s, or kept up.
+- **OSD revamp (done 1 Dec 2026):** The Lynx Bar and corner boxes for every source (DVB-S/S2, streams, Remote Rx, DVB-T2, ATSC), each with its own timeout on the receiver page, scaled for 720p to 4K.
 
 ## 4. Lynx Rx inside Lynx-Tx
 

@@ -49,11 +49,21 @@ def load():
         "picotuner_state_b": {"locked": False},
         "current_mode": "rf", "tri_watch_enabled": False,
         "tri_watch_target_rcv": 1, "diversity_enabled": False,
+        "diversity_tuned": False,
         "displayed_receiver_id": None, "mpv_running_for_rf": True,
         "rf_tuned_at": 0.0, "_calls": calls,
+        "stop_diversity_combiner": lambda: calls.append("stop_div"),
+        "_saved": [{"mode": "rf", "freq": 437000, "sr": 333,
+                    "plug": "diversity"}],
     }
+    ns["load_last_state"] = lambda: dict(ns["_saved"][-1])
+    ns["save_last_state"] = lambda st: ns["_saved"].append(st)
+    ns["config"]["diversity"].update(rcv1_plug="a", rcv2_plug="b")
     found = set()
     for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and getattr(node.targets[0], "id", None) == "DIVERSITY_WATCH_NOTE"):
+            exec(compile(ast.Module([node], []), "<lw>", "exec"), ns)
         if isinstance(node, ast.FunctionDef) and node.name in WANT:
             node.decorator_list = []
             exec(compile(ast.Module([node], []), "<lw>", "exec"), ns)
@@ -101,19 +111,36 @@ class WatchTests(unittest.TestCase):
         self.watch(1)
         self.assertEqual(1, self.ns["active_receiver_id"]())
 
-    def test_in_diversity_either_receiver_means_the_pair(self):
+    def test_no_watch_in_diversity(self):
+        """Justin, 1 Dec 2026: leave diversity first. Watching one tuner
+        of the pair, or the pair back from a Remote Rx, went wrong in
+        testing; a tune is the clean way out."""
         self.ns["diversity_enabled"] = True
+        self.ns["picotuner_state_b"]["locked"] = True
         for rid in (1, 2):
             with self.subTest(rid):
                 self.ns["displayed_receiver_id"] = 11
-                self.watch(rid)
-                self.assertIsNone(self.ns["displayed_receiver_id"])
+                with self.assertRaises(HTTPException) as e:
+                    self.watch(rid)
+                self.assertEqual(409, e.exception.status_code)
+                self.assertIn("diversity", e.exception.detail)
+                self.assertEqual(11, self.ns["displayed_receiver_id"])
+                self.assertTrue(self.ns["diversity_enabled"])
+                self.assertEqual([], self.ns["_calls"])
 
-    def test_in_diversity_rx2_needs_no_lock_of_its_own(self):
-        """It is half of the pair; the pair is what goes on screen."""
-        self.ns["diversity_enabled"] = True
-        self.ns["picotuner_state_b"]["locked"] = False
-        self.watch(2)
+    def test_no_watch_after_a_remote_while_diversity_is_tuned(self):
+        """Diversity, then a Remote Rx (which stops the combining), then
+        Rx 2's Watch gave a lock and no picture. Still greyed until a
+        tune leaves diversity."""
+        self.ns["diversity_tuned"] = True
+        self.ns["picotuner_state_b"]["locked"] = True
+        self.ns["displayed_receiver_id"] = 11
+        for rid in (1, 2):
+            with self.subTest(rid):
+                with self.assertRaises(HTTPException) as e:
+                    self.watch(rid)
+                self.assertEqual(409, e.exception.status_code)
+                self.assertEqual(11, self.ns["displayed_receiver_id"])
 
     # -- the hand-off --
 
