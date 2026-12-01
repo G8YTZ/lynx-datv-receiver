@@ -14,6 +14,7 @@ All notable changes to Lynx are documented here, in reverse chronological order.
 - **No Watch buttons while diversity is tuned.** Once the receivers are tuned as a diversity pair, the local receivers' Watch buttons stay greyed out, with a note on hover to leave diversity first (tune a single receiver). That includes after watching a Remote Rx, which stops the combining but leaves the pair tuned: watching Rx 2 from there gave a lock and no picture.
 - **The programme box only appears when the stream playing is sending two or more programmes**, taken from what the player sees now. It used to fall back on a list remembered per frequency, which offered the two programmes of a GB3OO test on 437 MHz to a single-programme station there later. If a transmitter starts its second programme after Lynx has begun playing, the box appears after the next tune.
 - **Watch / On screen on every receiver panel**, local tuners and Remote Rx alike, so the picture can come back from a Remote without retuning.
+- **The incoming resolution in the Lynx Bar**, as Lynx for Enigma2 and Apple TV show it: "1080p25 H265" in the column the codec had, for every source, once a picture is arriving. The audio codec gives way to make room; the receiver page's IN badge still has the full detail, HDR included. Asked for by Ian.
 - **Pathfinder plots from the site that actually heard the signal.** A Remote Rx contact is measured from the Remote, not from home.
 
 **Fixed**

@@ -360,6 +360,7 @@ state = {
     "stream_bitrate_kbps": None,
     "stream_video_codec": "",
     "stream_audio_codec": "",
+    "video_in": None,
     "stream_protocol": "",
     "mpv_transitioning": False,
     # None means the registry is not being published, so the old
@@ -936,6 +937,8 @@ def poll_status():
             state["stream_bitrate_kbps"] = stream_info.get('bitrate_kbps')
             state["stream_video_codec"] = stream_info.get('video_codec') or ""
             state["stream_audio_codec"] = stream_info.get('audio_codec') or ""
+            # What mpv is decoding, as the page's IN badge shows it.
+            state["video_in"] = lynx.get('video_in') or None
             state["stream_protocol"] = lynx.get('stream_protocol') or ""
             state["mpv_transitioning"] = lynx.get('mpv_transitioning', False)
             # Lynx+ step 3. The app publishes its registry's own view
@@ -1206,6 +1209,31 @@ def _source_view(state):
     return v
 
 
+def _video_label(vin):
+    """ "1080p50", "576i25", "2160p50": the incoming picture, the way
+    the receiver page's IN badge and Lynx for Enigma2 and Apple TV write
+    it. "" when nothing is being decoded."""
+    if not isinstance(vin, dict):
+        return ""
+    try:
+        h = int(vin.get("height") or 0)
+    except (TypeError, ValueError):
+        return ""
+    if h <= 0:
+        return ""
+    label = "%d%s" % (h, "i" if vin.get("interlaced") else "p")
+    try:
+        fps = float(vin.get("fps") or 0)
+    except (TypeError, ValueError):
+        fps = 0
+    if fps > 0:
+        label += ("%d" % round(fps)) if abs(fps - round(fps)) < 0.01 \
+            else ("%.2f" % fps)
+    # No HDR mark: the receiver page's IN badge carries it, and on the
+    # bar the four characters push the widest diversity row off the end.
+    return label
+
+
 def _bar_cells(state):
     """What goes in the bar, as (label, value, dim) tuples.
 
@@ -1249,7 +1277,17 @@ def _bar_cells(state):
             if bps > 0:
                 cells.append(("RATE", "%.1f Mb/s" % (bps / 1e6), False))
     codec = state.get("codec") or state.get("stream_video_codec")
-    if codec:
+    # The incoming picture, asked for by Ian (1 Dec 2026), shares the
+    # codec's column: "1080p50 H265". A column of its own does not fit
+    # a diversity row. The audio codec gives way for it - the picture is
+    # the thing being judged. Only while locked: mpv's last frame lingers
+    # after a signal goes, and its size would describe a picture that is
+    # no longer arriving.
+    res = _video_label(state.get("video_in")) if locked else ""
+    if res:
+        cells.append(("VIDEO", ("%s %s" % (res, codec)) if codec else res,
+                      False))
+    elif codec:
         audio = state.get("audio_codec") or state.get("stream_audio_codec")
         cells.append(("CODEC", "%s/%s" % (codec, audio) if audio else str(codec),
                       not locked))

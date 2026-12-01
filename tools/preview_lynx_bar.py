@@ -36,7 +36,7 @@ def load_renderer():
     want = {"_bar_cells", "render_lynx_bar", "_on_air_mhz", "_fit_name_loc",
             "render_callsign_chip", "_lynx_box", "_corner_numbers",
             "render_corner_boxes", "_ui_space", "_dvbt_standard",
-            "_source_view"}
+            "_source_view", "_video_label"}
     consts = {"CHIP_W", "CHIP_H", "CORNER_MARGIN", "UI_W", "UI_H", "UI_SIZE", "UI_FULL_SIZE_LINES"}
     ns = {"cairo": cairo}
     for node in tree.body:
@@ -212,6 +212,9 @@ def main():
              ("diversity-widest", DIVERSITY_WIDE, 1.0),
              ("stream", STREAM, 1.0),
              ("dvbt2", DVBT2, 1.0), ("atsc3", ATSC3, 1.0),
+             ("res-1080", dict(LOCKED, video_in={"height": 1080, "fps": 25}), 1.0),
+             ("res-widest", dict(DIVERSITY_WIDE, frequency=10495.307,
+                                 video_in={"height": 2160, "fps": 50}), 1.0),
              ("rising-25", LOCKED, 0.25), ("rising-60", LOCKED, 0.60)]
     for name, st, p in shots:
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
