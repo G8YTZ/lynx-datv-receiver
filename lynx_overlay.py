@@ -1185,20 +1185,26 @@ CHIP_W, CHIP_H = 236, 100      # the callsign chip, bar and corner alike
 # to be drawn in raw pixels, which on a 720p screen (G8KOE's) made them
 # half as large again relative to the picture and pushed the Lynx Bar's
 # columns off its right-hand end: MER ran into the magic eye and margin
-# off the screen. On 1080p nothing changes; on 4K they stop being half
-# size.
+# off the screen. On 1080p nothing changes.
+#
+# Scaled DOWN only, never up: on a 4K screen they stay at their 1080p
+# pixel size, half as large relative to the picture, which is the look
+# wanted there - a 4K picture has the room, and the graphics intrude
+# less.
 UI_W, UI_H = 1920.0, 1080.0
 
 
 def _ui_space(width, height):
     """(scale, virtual width, virtual height) for a real screen size.
 
-    The SMALLER ratio, so the 1920-wide layout always fits across:
+    Never more than 1: a screen bigger than 1080p keeps the graphics at
+    their own pixel size. Below that, the SMALLER ratio, so the
+    1920-wide layout always fits across:
     a 16:9 screen gets exactly 1920 x 1080, a squarer one (4:3, 5:4)
     gets the full width and some extra height at the bottom - the bar
     and the meters follow the bottom edge, so they stay where they
     belong."""
-    k = min(width / UI_W, height / UI_H)
+    k = min(1.0, width / UI_W, height / UI_H)
     if k <= 0:
         return 1.0, float(width), float(height)
     return k, width / k, height / k

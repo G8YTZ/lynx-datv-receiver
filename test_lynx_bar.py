@@ -391,11 +391,17 @@ class ScaleTests(unittest.TestCase):
         self.assertAlmostEqual(1920, vw)
         self.assertAlmostEqual(1080, vh)
 
-    def test_4k_is_the_same_layout_scaled_up(self):
-        """Not half-size any more on the ROCK's 4K output."""
+    def test_4k_is_never_scaled_up(self):
+        """On a 4K screen the graphics keep their 1080p pixel size, half
+        as large relative to the picture - the look wanted there."""
         k, vw, vh = self.space(3840, 2160)
-        self.assertAlmostEqual(2.0, k)
-        self.assertAlmostEqual(1920, vw)
+        self.assertEqual(1.0, k)
+        self.assertEqual((3840.0, 2160.0), (vw, vh))
+
+    def test_nothing_bigger_than_1080p_is_ever_scaled(self):
+        for w, h in ((2560, 1440), (3840, 2160), (2560, 1080), (7680, 4320)):
+            with self.subTest((w, h)):
+                self.assertEqual(1.0, self.space(w, h)[0])
 
     def test_a_squarer_screen_keeps_the_full_width(self):
         """4:3 and 5:4 get every column of the layout, and the spare
