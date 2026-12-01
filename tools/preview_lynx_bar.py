@@ -36,7 +36,7 @@ def load_renderer():
     want = {"_bar_cells", "render_lynx_bar", "_on_air_mhz", "_fit_name_loc",
             "render_callsign_chip", "_lynx_box", "_corner_numbers",
             "render_corner_boxes", "_ui_space"}
-    consts = {"CHIP_W", "CHIP_H", "CORNER_MARGIN", "UI_W", "UI_H"}
+    consts = {"CHIP_W", "CHIP_H", "CORNER_MARGIN", "UI_W", "UI_H", "UI_UPSCALE"}
     ns = {"cairo": cairo}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in want:

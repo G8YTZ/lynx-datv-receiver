@@ -1188,6 +1188,11 @@ CHIP_W, CHIP_H = 236, 100      # the callsign chip, bar and corner alike
 # off the screen. On 1080p nothing changes; on 4K they stop being half
 # size.
 UI_W, UI_H = 1920.0, 1080.0
+# Above 1080p the graphics grow only part of the way with the screen:
+# full scale made them as large on 4K as on 1080p, which is more than a
+# 4K picture needs, and none left them too small to read. 0.5 is half
+# way: 1.5x their 1080p size on a 4K screen.
+UI_UPSCALE = 0.5
 
 
 def _ui_space(width, height):
@@ -1198,9 +1203,10 @@ def _ui_space(width, height):
     gets the full width and some extra height at the bottom - the bar
     and the meters follow the bottom edge, so they stay where they
     belong."""
-    k = min(width / UI_W, height / UI_H)
-    if k <= 0:
+    r = min(width / UI_W, height / UI_H)
+    if r <= 0:
         return 1.0, float(width), float(height)
+    k = r if r <= 1.0 else 1.0 + (r - 1.0) * UI_UPSCALE
     return k, width / k, height / k
 CORNER_MARGIN = 40              # from the screen edge; clear of overscan
 
@@ -1421,7 +1427,12 @@ def render_lynx_bar(cr, width, height, state, progress, ov):
     AT. A bar only ever seen on a television in another room, after a
     deploy, is a bar designed by guesswork.
     """
-    bar_w = max(420, width - 2 * ov.LYNX_BAR_SIDE_GAP)
+    # Its design width, centred - never stretched to fill a wider
+    # screen. Stretched, its columns (whose gaps are capped, so a
+    # sparse bar does not fling two cells to opposite edges) could not
+    # follow, and on a 4K or ultrawide screen all the text bunched up
+    # at the left-hand end.
+    bar_w = max(420, min(width, UI_W) - 2 * ov.LYNX_BAR_SIDE_GAP)
     bar_h = ov.LYNX_BAR_HEIGHT
     x = (width - bar_w) / 2.0
     # Below the bottom edge at 0, in place at 1. The Apple TV's pops up

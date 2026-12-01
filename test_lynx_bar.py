@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "lynx_overlay.py")
 
 WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space")
-WANT_CONSTS = ("UI_W", "UI_H")
+WANT_CONSTS = ("UI_W", "UI_H", "UI_UPSCALE")
 WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
                 "toggle_lynx_bar", "apply_lynx_bar_command",
@@ -305,7 +305,7 @@ class WidthTests(unittest.TestCase):
             self.cairo.ImageSurface(self.cairo.FORMAT_ARGB32, 8, 8))
         cr.select_font_face("monospace", self.cairo.FONT_SLANT_NORMAL,
                             self.cairo.FONT_WEIGHT_BOLD)
-        bar_w = max(420, screen_w - 2 * self.cls.LYNX_BAR_SIDE_GAP)
+        bar_w = max(420, min(screen_w, 1920) - 2 * self.cls.LYNX_BAR_SIDE_GAP)
         x = (screen_w - bar_w) / 2.0
         first = x + self.chip_m + self.chip_w + 32
         avail = (x + bar_w - 26) - first
@@ -391,11 +391,23 @@ class ScaleTests(unittest.TestCase):
         self.assertAlmostEqual(1920, vw)
         self.assertAlmostEqual(1080, vh)
 
-    def test_4k_is_the_same_layout_scaled_up(self):
-        """Not half-size any more on the ROCK's 4K output."""
+    def test_4k_grows_only_part_of_the_way(self):
+        """1.5x the 1080p size: full scale was more than a 4K picture
+        needs, and none left the graphics too small to read."""
         k, vw, vh = self.space(3840, 2160)
-        self.assertAlmostEqual(2.0, k)
-        self.assertAlmostEqual(1920, vw)
+        self.assertAlmostEqual(1.5, k)
+        self.assertAlmostEqual(2560, vw)
+        self.assertAlmostEqual(1440, vh)
+
+    def test_growth_is_smooth_above_1080p(self):
+        """No jump at 1080p, and a bigger screen never gets smaller
+        graphics than a smaller one."""
+        last = 0.0
+        for h in (1080, 1200, 1440, 1600, 2160, 4320):
+            k = self.space(h * 16 / 9, h)[0]
+            self.assertGreaterEqual(k, last)
+            last = k
+        self.assertAlmostEqual(1.0, self.space(1920, 1080)[0])
 
     def test_a_squarer_screen_keeps_the_full_width(self):
         """4:3 and 5:4 get every column of the layout, and the spare
@@ -413,6 +425,14 @@ class ScaleTests(unittest.TestCase):
                 k, vw, vh = self.space(w, h)
                 self.assertGreaterEqual(vw, 1920 - 1e-9)
                 self.assertGreaterEqual(vh, 1080 - 1e-9)
+
+    def test_the_bar_keeps_its_design_width_on_wide_screens(self):
+        """Stretched across a 4K or ultrawide layout space, its capped
+        column gaps could not follow and the text bunched at the left.
+        Read from the renderer's own source line, so this fails if that
+        line goes back to filling the screen."""
+        src = open(os.path.join(HERE, "lynx_overlay.py")).read()
+        self.assertIn("min(width, UI_W) - 2 * ov.LYNX_BAR_SIDE_GAP", src)
 
     def test_a_nonsense_size_does_not_raise(self):
         for w, h in ((0, 0), (0, 1080), (1920, 0)):
