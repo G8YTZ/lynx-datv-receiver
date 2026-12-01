@@ -2,6 +2,34 @@
 
 All notable changes to Lynx are documented here, in reverse chronological order. Kept as short, scannable headlines - see the git history for full detail on any entry.
 
+## 2026-12-01
+
+**New**
+- **The Lynx Bar.** An infobar that slides up from the bottom when a new station arrives: Callsign, the station's QRZ name and square, where it was heard, frequency, symbol rate, mode, codec, MER and margin (A and B side by side in diversity). It hides itself again after a set time.
+- **Corner boxes.** While the bar is down, the top corners show the callsign box and a matching box with the on-air frequency and MER/D, one line per antenna in diversity. The PPM meter and magic eye stay where they are. DVB-T2, streams and Tri-Watch keep the old text corners.
+- **Lynx Bar and Screen buttons at the top of the receiver page, each with its own timeout beside it.** Lynx Bar: Off, 8 to 60 seconds, or Keep up. Screen (everything else on the picture): Off, 8 to 60 seconds, or Always, the default. Set both to Off for a clean picture that only appears when a button asks for it. Asked for by G8KOE, for watching at home.
+- **Watch / On screen on every receiver panel**, local tuners and Remote Rx alike, so the picture can come back from a Remote without retuning.
+- **Pathfinder plots from the site that actually heard the signal.** A Remote Rx contact is measured from the Remote, not from home.
+
+**Fixed**
+- Header buttons on the receiver page could swallow a click, the Remote Rx Update button included.
+- The Lynx Bar's timeout setting never reached the screen; the bar showed the tuner's IF rather than the on-air frequency; and a shadow bug doubled the darkness of every box on the television.
+
+## 2026-11-29
+
+**Fixed**
+- **A ROCK could not play Twitch addresses.** mpv needs yt-dlp for them, and Debian's mpv only recommends it: Raspberry Pi OS installs recommended packages, so every Pi had it by accident, while Armbian does not. yt-dlp is now installed explicitly. Found by VK3IE.
+
+## 2026-11-28
+
+**Fixed**
+- **The Remote Rx installer now stops at once if the user is not `pi`**, saying so and asking for the card to be re-flashed, instead of failing part-way with "could not create leading directories of '/home/pi/longmynd'". Raspberry Pi Imager has no default user, so it is an easy one to miss.
+
+## 2026-11-25
+
+**Fixed**
+- **QuickLynx misread symbol rates on a busy QO-100**, reading a 500 kS/s station as 333. Its noise floor was taken from a stretch of spectrum that, on a busy transponder, was mostly other stations. It now measures at the half-power point against a floor from the whole band, and in a simulation built to BATC's exact spectrum scale its busy-band accuracy went from 82% to 100%. Reported by G8KOE. `tools/quicklynx_bench.js` runs the comparison.
+
 ## 2026-11-24
 
 **New**
