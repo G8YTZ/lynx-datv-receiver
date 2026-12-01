@@ -1179,6 +1179,29 @@ def _bar_cells(state):
 
 
 CHIP_W, CHIP_H = 236, 100      # the callsign chip, bar and corner alike
+
+# The Lynx graphics - bar, corner boxes, PPM, magic eye - are laid out
+# in a fixed 1920 x 1080 space and scaled to the real screen. They used
+# to be drawn in raw pixels, which on a 720p screen (G8KOE's) made them
+# half as large again relative to the picture and pushed the Lynx Bar's
+# columns off its right-hand end: MER ran into the magic eye and margin
+# off the screen. On 1080p nothing changes; on 4K they stop being half
+# size.
+UI_W, UI_H = 1920.0, 1080.0
+
+
+def _ui_space(width, height):
+    """(scale, virtual width, virtual height) for a real screen size.
+
+    The SMALLER ratio, so the 1920-wide layout always fits across:
+    a 16:9 screen gets exactly 1920 x 1080, a squarer one (4:3, 5:4)
+    gets the full width and some extra height at the bottom - the bar
+    and the meters follow the bottom edge, so they stay where they
+    belong."""
+    k = min(width / UI_W, height / UI_H)
+    if k <= 0:
+        return 1.0, float(width), float(height)
+    return k, width / k, height / k
 CORNER_MARGIN = 40              # from the screen edge; clear of overscan
 
 
@@ -1820,7 +1843,15 @@ class LynxOverlay(Gtk.Window):
         self.update_osd()
         bar_up = False
         if not showing_map:
-            bar_up = self.draw_lynx_bar(cr, width, height)
+            # The Lynx graphics draw in the 1920 x 1080 layout space,
+            # scaled to the real screen - see _ui_space(). The old text
+            # corners for DVB-T2 and streams are left exactly as they
+            # were, in real pixels.
+            k, vw, vh = _ui_space(width, height)
+            cr.save()
+            cr.scale(k, k)
+            bar_up = self.draw_lynx_bar(cr, vw, vh)
+            cr.restore()
             # The rest of the display fades as ONE layer, drawn into a
             # group and painted at its alpha, so the corners, the PPM
             # and the eye go together rather than each at its own rate.
@@ -1831,12 +1862,18 @@ class LynxOverlay(Gtk.Window):
                     cr.push_group()
                 if not bar_up:
                     if self._corner_boxes_apply():
-                        render_corner_boxes(cr, width, height, state, self)
+                        cr.save()
+                        cr.scale(k, k)
+                        render_corner_boxes(cr, vw, vh, state, self)
+                        cr.restore()
                     else:
                         self.draw_top_right(cr, width, height)
                         self.draw_top_left(cr, width, height)
-                self.draw_bottom_left(cr, width, height)
-                self.draw_bottom_right(cr, width, height)
+                cr.save()
+                cr.scale(k, k)
+                self.draw_bottom_left(cr, vw, vh)
+                self.draw_bottom_right(cr, vw, vh)
+                cr.restore()
                 if faded:
                     cr.pop_group_to_source()
                     cr.paint_with_alpha(osd)

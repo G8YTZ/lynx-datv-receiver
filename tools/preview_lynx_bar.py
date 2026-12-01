@@ -35,8 +35,8 @@ def load_renderer():
     tree = ast.parse(src)
     want = {"_bar_cells", "render_lynx_bar", "_on_air_mhz", "_fit_name_loc",
             "render_callsign_chip", "_lynx_box", "_corner_numbers",
-            "render_corner_boxes"}
-    consts = {"CHIP_W", "CHIP_H", "CORNER_MARGIN"}
+            "render_corner_boxes", "_ui_space"}
+    consts = {"CHIP_W", "CHIP_H", "CORNER_MARGIN", "UI_W", "UI_H"}
     ns = {"cairo": cairo}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in want:
@@ -225,6 +225,34 @@ def main():
         path = os.path.join(out, "corners-%s.png" % name)
         surf.write_to_png(path)
         print("wrote", path)
+
+    # Other screen sizes, laid out exactly as the overlay does it: in the
+    # 1920 x 1080 space, scaled to the real screen by _ui_space(). A
+    # 720p screen is what G8KOE has; 4K is the ROCK's SRT output.
+    import math
+    for sw, sh, tag in ((1280, 720, "720p"), (3840, 2160, "2160p"),
+                        (1024, 768, "4x3")):
+        k, vw, vh = ns["_ui_space"](sw, sh)
+        for what, st in (("bar", DIVERSITY_WIDE), ("corners", DIVERSITY)):
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, sw, sh)
+            cr = cairo.Context(surf)
+            cr.save(); cr.scale(sw / W, sh / H); backdrop(cr); cr.restore()
+            cr.save(); cr.scale(k, k)
+            cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL,
+                                cairo.FONT_WEIGHT_BOLD)
+            for cx in (95, vw - 95):          # the meters, at their real geometry
+                cr.set_source_rgba(0.75, 0.80, 0.88, 0.40)
+                cr.set_line_width(2); cr.set_dash([7, 6])
+                cr.arc(cx, vh - 95, 75, 0, 2 * math.pi); cr.stroke()
+                cr.set_dash([])
+            if what == "bar":
+                render(cr, vw, vh, st, 1.0, ov)
+            else:
+                corners(cr, vw, vh, st, ov)
+            cr.restore()
+            path = os.path.join(out, "%s-%s.png" % (what, tag))
+            surf.write_to_png(path)
+            print("wrote", path)
 
     # One strip of the whole motion, which is the thing a still cannot
     # show: does it read as arriving, or as appearing?
