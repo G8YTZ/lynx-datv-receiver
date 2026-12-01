@@ -13114,6 +13114,17 @@ def _tune_impl(req: TuneRequest):
             # output, which would just waste CPU on both Picotuner
             # sockets for no reason.
             stop_diversity_combiner()
+        # Leaving diversity for Rx 1 alone: Rx 2 is detuned, as Rx 1 is
+        # for a stream. Left on the pair's frequency it showed a lock
+        # and offered a Watch that gave no picture (1 Dec 2026). Not
+        # under Tri-Watch, which tunes Rx 2 for itself, and not when it
+        # is Rx 2 being tuned now.
+        if ((diversity_enabled or diversity_tuned) and not tri_watch_enabled
+                and int(getattr(req, 'rcv', 1) or 1) != 2):
+            picotuner_rcv2_cmd(
+                f"[to@wh] rcv={picotuner_rcv('b')} fplug=b offset=0 freq=0 srate=333",
+                cfg)
+            print("[tune] left diversity - Rx 2 detuned")
         diversity_enabled = False
         diversity_tuned = False
     
