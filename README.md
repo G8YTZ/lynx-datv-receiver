@@ -6,9 +6,10 @@ A DATV receiver for the Picotuner (WinterHill firmware), on a Raspberry Pi 5 or 
 
 ## Features
 
-- Full-screen live DATV picture with an on-screen overlay (callsign, MER, frequency, modcod, split-eye signal display for diversity mode)
+- Full-screen live DATV picture with the Lynx Bar (an infobar that slides up on each new station and on every change of source: callsign, the station's name and square, where it was heard, frequency, mode, codec, MER and margin) and matching corner boxes while it is down, for DVB-S/S2, streams, Remote Rx, DVB-T2 and ATSC alike. Each has its own timeout, and both can be put away for a clean picture. PPM meter and split-eye magic eye for diversity
+- A Watch button on every receiver panel, local tuners and Remote Rx alike, to choose what is on screen without retuning
 - Hardware decoding, 4K H.265 included: on the Pi 5 through its HEVC decoder, on the ROCK 5C through Rockchip's (rkmpp)
-- More than one programme in a carrier (Lynx-Tx's 4K stills carousel beside the live picture): every programme offered on the web page, and remembered for each tune like a television's channel scan
+- More than one programme in a carrier (Lynx-Tx's 4K stills carousel beside the live picture): a programme choice on the web page whenever the stream playing carries two or more
 - Web Control Portal for tuning, memory presets, live BATC stream browsing, and volume control
 - **SRT output**: the finished screen (picture, overlay, chat and sound) sent over SRT, to VLC or a transmitter, with nothing plugged into HDMI. Up to 2160p50 H.265 on a ROCK, 1080p H.264 on a Pi 5. See [`docs/SRT_OUTPUT.md`](./docs/SRT_OUTPUT.md)
 - DVB-T/T2/C reception via a SiliconDust HDHomeRun network tuner, found automatically on the local network, including narrowband DVB-T2 at 1 and 2 MHz on 2m and 70cm as well as full-bandwidth broadcast multiplexes
