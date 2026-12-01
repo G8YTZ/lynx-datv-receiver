@@ -12911,8 +12911,19 @@ def tune(req: TuneRequest):
     # working fine, since it never touched this lock at all — exactly
     # what was reported after a burst of rapid, overlapping preset/
     # stream switches.
-    global _tune_lock_handed_off, switch_generation
+    global _tune_lock_handed_off, switch_generation, programme_wanted
     switch_generation += 1          # anything still waiting on a picture gives way
+    # A tune from the front panel starts on programme 1, as a television
+    # does on changing channel. The choice used to survive a re-tune to
+    # the same frequency and symbol rate, and 1 Dec 2026 that left mpv
+    # asking for the GB3OO test's programme 2 from a station on 437 MHz
+    # that has no programme 2: no picture at all, and with a programme
+    # chosen the freeze checks stand down, so nothing recovered it. Lynx's
+    # own re-tunes (resume, recovery) do not come through here and keep
+    # the choice.
+    if programme_wanted:
+        print("[programme] tuned by hand - back to programme 1")
+        programme_wanted = None
     if not tune_lock.acquire(timeout=15):
         raise HTTPException(status_code=503, detail="Another tune operation is already in progress — please try again shortly")
     _tune_lock_handed_off = False
