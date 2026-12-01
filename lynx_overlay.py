@@ -930,6 +930,7 @@ def poll_status():
                         break
             state["mpv_running_for_rf"] = lynx.get('mpv_running_for_rf', False)
             state["stream_name"] = lynx.get('stream_name', '')
+            state["active_receiver"] = lynx.get('active_receiver')
             stream_info = lynx.get('stream_info') or {}
             state["stream_bitrate_kbps"] = stream_info.get('bitrate_kbps')
             state["stream_video_codec"] = stream_info.get('video_codec') or ""
@@ -1150,6 +1151,15 @@ def _source_view(state):
         v["locked"] = True
         return v
     if state.get("mode") != "dvbt":
+        if state.get("stream_name"):
+            # lynx_app.py keeps the name of the last stream played -
+            # and choosing a Remote Rx plays one, named after it - long
+            # after the stream has gone. Outside stream mode it names
+            # nothing on screen, and as a fallback for the callsign it
+            # put "Lenham Remote Rx" on a local tuner's searching box.
+            v = dict(state)
+            v["stream_name"] = ""
+            return v
         return state
     v = dict(state)
     locked = bool(state.get("dvbt_locked"))
@@ -2163,30 +2173,56 @@ class LynxOverlay(Gtk.Window):
         return t * t * (3.0 - 2.0 * t)      # smoothstep
 
     def _bar_trigger_signature(self):
-        """What counts as "a new transmission".
+        """What counts as "something new to show".
 
-        A lock arriving, or the callsign changing under an existing
-        lock. Deliberately NOT the frequency or the symbol rate: those
-        change while somebody tunes around, and a bar that popped up on
-        every twitch of the tuning control would be an irritation
-        rather than information.
+        A different source chosen - a tune, a stream, a Remote Rx -
+        locked or not, so the bar says SEARCHING straight away; then a
+        lock arriving, or the callsign changing under one. A signal
+        dropping and coming back on the same source does not count.
         """
         v = _source_view(state)
+        mode = v.get("mode", "rf")
+        if mode not in ("rf", "stream", "dvbt"):
+            return None                 # idle: nothing chosen
+        # Which source is chosen: a new one raises the bar whether or
+        # not anything is received yet, so a tune always says so -
+        # "SEARCHING" until a station arrives, then the station.
+        # The DVB-T channel counts, being exactly what was tuned; the
+        # Picotuner's frequency does not, because it is the measured
+        # carrier and moves under a lock.
+        if mode == "stream":
+            source = ("stream", v.get("stream_name"))
+        elif mode == "dvbt":
+            source = ("dvbt", v.get("hdhr_frequency_hz"))
+        else:
+            source = ("rf", v.get("active_receiver"))
         if not v.get("locked"):
-            return None
-        return (v.get("callsign") or v.get("hdhr_callsign")
+            return (source, None)
+        return (source, v.get("callsign") or v.get("hdhr_callsign")
                 or v.get("stream_name") or "?")
+
+    @staticmethod
+    def _is_news(last, sig):
+        """Between two trigger signatures: a new source, or a station
+        arriving on this one. NOT the station going - a fade is not
+        news, and popping up to say SEARCHING through every dropout
+        would be an irritation."""
+        if sig is None or sig == last:
+            return False
+        source, station = sig
+        return (last is None or last[0] != source
+                or (station is not None and station != last[1]))
 
     def update_lynx_bar(self):
         """Once per tick, before drawing. Raises the bar when a new
         transmission appears."""
         sig = self._bar_trigger_signature()
-        if sig != getattr(self, "_bar_last_sig", None):
-            self._bar_last_sig = sig
-            # Off means off: a new station is noted but raises nothing.
-            if sig is not None and self._bar_hold_secs() >= 0:
-                self._bar_shown_at = time.monotonic()
-                self._bar_hide_at = None
+        last = getattr(self, "_bar_last_sig", None)
+        self._bar_last_sig = sig
+        # Off means off: a new station is noted but raises nothing.
+        if self._is_news(last, sig) and self._bar_hold_secs() >= 0:
+            self._bar_shown_at = time.monotonic()
+            self._bar_hide_at = None
 
     # ── The on-screen display: its own timeout ─────────────────
     #
@@ -2278,10 +2314,10 @@ class LynxOverlay(Gtk.Window):
         """A new station brings the display back - unless it is Off,
         which means a clean picture until somebody asks."""
         sig = self._bar_trigger_signature()
-        if sig != getattr(self, "_osd_last_sig", None):
-            self._osd_last_sig = sig
-            if sig is not None and self._osd_hold_secs() >= 0:
-                self.show_osd()
+        last = getattr(self, "_osd_last_sig", None)
+        self._osd_last_sig = sig
+        if self._is_news(last, sig) and self._osd_hold_secs() >= 0:
+            self.show_osd()
 
     def apply_osd_command(self):
         """The Screen button, by the same token scheme as the bar's."""

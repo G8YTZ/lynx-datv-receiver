@@ -31,7 +31,7 @@ WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "toggle_lynx_bar", "apply_lynx_bar_command",
                 "_osd_hold_secs", "_osd_alpha", "show_osd", "hide_osd",
                 "toggle_osd", "update_osd", "apply_osd_command",
-                "_corner_boxes_apply")
+                "_corner_boxes_apply", "_is_news")
 
 
 class FakeClock:
@@ -383,10 +383,12 @@ class DvbtTests(unittest.TestCase):
         o = self.cls()
         self.state.clear()
         self.state.update(self.T2)
-        self.assertEqual("BBC ONE Lon HD", o._bar_trigger_signature())
+        self.assertEqual((("dvbt", 530000000), "BBC ONE Lon HD"),
+                         o._bar_trigger_signature())
         self.state["dvbt_locked"] = False
         self.state["locked"] = True          # the Picotuner, irrelevant
-        self.assertIsNone(o._bar_trigger_signature())
+        self.assertEqual((("dvbt", 530000000), None),
+                         o._bar_trigger_signature())
 
     def test_a_stream_raises_the_bar_with_the_picotuner_off(self):
         """G8KOE-style: the bar is down, a stream is chosen. The
@@ -396,11 +398,25 @@ class DvbtTests(unittest.TestCase):
         self.state.clear()
         self.state.update({"mode": "stream", "locked": False,
                            "stream_name": "Lenham"})
-        self.assertEqual("Lenham", o._bar_trigger_signature())
+        self.assertEqual((("stream", "Lenham"), "Lenham"),
+                         o._bar_trigger_signature())
+
+    def test_an_old_stream_name_never_names_a_tuner(self):
+        """lynx_app.py keeps the last stream's name, and choosing a
+        Remote Rx plays a stream named after it. Back on the Picotuner
+        and searching, that name was in the callsign box."""
+        v = self.ns["_source_view"]({"mode": "rf", "locked": False,
+                                     "stream_name": "Lenham Remote Rx"})
+        self.assertEqual("", v["stream_name"])
+        o = self.cls()
+        self.state.clear()
+        self.state.update({"mode": "rf", "locked": True, "callsign": "",
+                           "stream_name": "Lenham Remote Rx"})
+        self.assertNotIn("Lenham", str(o._bar_trigger_signature()))
 
     def test_other_modes_are_untouched(self):
         st = dict(self.PICO, mode="rf")
-        self.assertIs(st, self.ns["_source_view"](st))
+        self.assertEqual(st, self.ns["_source_view"](st))
 
     def test_nothing_known_is_not_a_crash(self):
         for st in ({"mode": "dvbt"},
@@ -737,6 +753,36 @@ class TimingTests(unittest.TestCase):
         self.lock("G4KLB")
         self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
         self.assertAlmostEqual(1.0, self.bar._bar_progress(), places=2)
+
+    def test_choosing_a_source_raises_it_searching(self):
+        """Justin's "always show the Lynx Bar when searching whatever
+        the source": a stream, a Remote Rx, back to the Picotuner -
+        each says SEARCHING straight away, before anything locks."""
+        self.state.update({"mode": "stream", "stream_name": "BATC",
+                           "locked": True})
+        self.bar.update_lynx_bar()
+        self.clock.advance(100)
+        self.assertEqual(0.0, self.bar._bar_progress())
+        for change in ({"mode": "rf", "active_receiver": 11,
+                        "locked": False},
+                       {"mode": "rf", "active_receiver": 1,
+                        "locked": False},
+                       {"mode": "dvbt", "hdhr_frequency_hz": 530000000,
+                        "dvbt_locked": False},
+                       {"mode": "stream", "stream_name": "Lenham"}):
+            with self.subTest(change):
+                self.state.update(change)
+                self.bar.update_lynx_bar()
+                self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
+                self.assertAlmostEqual(1.0, self.bar._bar_progress(),
+                                       places=2)
+                self.clock.advance(100)
+
+    def test_idle_raises_nothing(self):
+        self.state.update({"mode": "idle"})
+        self.bar.update_lynx_bar()
+        self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
+        self.assertEqual(0.0, self.bar._bar_progress())
 
     def test_losing_lock_does_not_raise_it(self):
         """Signals drop all the time. The bar announces arrivals."""
