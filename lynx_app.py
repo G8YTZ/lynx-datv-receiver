@@ -13471,38 +13471,23 @@ def mpv_programmes() -> list:
                      "playing, from mpv's own tracks. More than one when the "
                      "transmitter sends a second programme (Lynx-Tx's 4K carousel).")
 def api_programmes():
-    """The programmes on what is tuned: mpv's, or the remembered list.
+    """The programmes in what is playing now, from mpv: the picker shows
+    only when there are two or more.
 
-    Remembered per tune, like a television's channel scan, and kept on disk
-    (config/lynx_programmes.json). mpv only knows the programmes it saw in
-    its first second, and a transmitter coming on air starts its second
-    programme a few seconds after the first (Lynx-Tx's carousel), so when a
-    signal returned Lynx offered only programme 1 until a re-tune (10 Nov
-    2026). Lynx for Enigma2 does the same thing by scanning once and zapping
-    by service. Choosing a remembered programme restarts mpv, which by then
-    finds it on air. A restart's moment without tracks is covered too."""
+    Justin's rule (1 Dec 2026): the box appears only when the current
+    stream is sending two programmes. It used to fall back on a list
+    remembered per tune, so that a second programme starting a few
+    seconds after mpv did could still be chosen; tied to the frequency,
+    that offered a GB3OO test's two programmes on a single-programme
+    station on the same frequency. The remembered list is still written
+    (api_programme() can restart mpv onto a programme from it) but is no
+    longer shown."""
     progs = mpv_programmes()
-    key = _programme_key_str()
-    station = _programme_station()
-    known = _programmes_known().get(key) or []
-    # Remembered for a frequency, but only the station heard there can
-    # vouch for it: 1 Dec 2026, a single-programme station on 437 MHz
-    # was offered the two programmes of the GB3OO test sent on the same
-    # frequency earlier. Another callsign, or none yet, and the memory
-    # does not apply; mpv's own list still does.
-    if (_programmes_cache or {}).get(key, {}).get("station", "") != station:
-        known = []
-    if len(progs) >= 2 and (_programmes_strip(progs) != known or
-                            time.time() - (_programmes_cache or {}).get(key, {}).get("seen", 0) > 3600):
-        _programmes_remember(key, progs, station)
-        known = _programmes_strip(progs)
-    if len(progs) < len(known):
-        on = {x["program"] for x in progs}
-        sel = next((x["program"] for x in progs if x.get("selected")), None)
-        want = (programme_wanted or {}).get("program")
-        chosen = want or sel or known[0]["program"]
-        progs = [dict(x, selected=(x["program"] == chosen), on_air=(x["program"] in on or None))
-                 for x in known]
+    if len(progs) >= 2:
+        key = _programme_key_str()
+        if (_programmes_strip(progs) != (_programmes_known().get(key) or []) or
+                time.time() - (_programmes_cache or {}).get(key, {}).get("seen", 0) > 3600):
+            _programmes_remember(key, progs, _programme_station())
     return {"programmes": progs}
 
 
