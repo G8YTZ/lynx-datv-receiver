@@ -51,7 +51,13 @@ def load():
         "tri_watch_target_rcv": 1, "diversity_enabled": False,
         "displayed_receiver_id": None, "mpv_running_for_rf": True,
         "rf_tuned_at": 0.0, "_calls": calls,
+        "stop_diversity_combiner": lambda: calls.append("stop_div"),
+        "_saved": [{"mode": "rf", "freq": 437000, "sr": 333,
+                    "plug": "diversity"}],
     }
+    ns["load_last_state"] = lambda: dict(ns["_saved"][-1])
+    ns["save_last_state"] = lambda st: ns["_saved"].append(st)
+    ns["config"]["diversity"].update(rcv1_plug="a", rcv2_plug="b")
     found = set()
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in WANT:
@@ -101,19 +107,32 @@ class WatchTests(unittest.TestCase):
         self.watch(1)
         self.assertEqual(1, self.ns["active_receiver_id"]())
 
-    def test_in_diversity_either_receiver_means_the_pair(self):
-        self.ns["diversity_enabled"] = True
-        for rid in (1, 2):
+    def test_watching_a_receiver_ends_diversity(self):
+        """Justin, 1 Dec 2026: On screen means that receiver, alone.
+        Before, Rx 1's button in diversity changed nothing - the picture
+        stayed on the combiner."""
+        for rid, want_shown, want_plug in ((1, None, "a"), (2, 2, "b")):
             with self.subTest(rid):
-                self.ns["displayed_receiver_id"] = 11
-                self.watch(rid)
-                self.assertIsNone(self.ns["displayed_receiver_id"])
+                self.ns = load()
+                self.ns["diversity_enabled"] = True
+                self.ns["picotuner_state_b"]["locked"] = True
+                r = self.watch(rid)
+                self.assertFalse(self.ns["diversity_enabled"])
+                self.assertTrue(r["changed"])
+                self.assertEqual(want_shown, self.ns["displayed_receiver_id"])
+                self.assertEqual(["stop_div", "cover", "kill"], self.ns["_calls"])
+                # a restart resumes that receiver, not diversity
+                self.assertEqual(want_plug, self.ns["_saved"][-1]["plug"])
+                self.assertEqual(437000, self.ns["_saved"][-1]["freq"])
+                port = self.ns["current_rf_target_port"]()
+                self.assertEqual(10001 if rid == 1 else 10002, port)
 
     def test_in_diversity_rx2_needs_no_lock_of_its_own(self):
-        """It is half of the pair; the pair is what goes on screen."""
+        """Diversity has it tuned, so there is something to show."""
         self.ns["diversity_enabled"] = True
         self.ns["picotuner_state_b"]["locked"] = False
         self.watch(2)
+        self.assertEqual(2, self.ns["displayed_receiver_id"])
 
     # -- the hand-off --
 

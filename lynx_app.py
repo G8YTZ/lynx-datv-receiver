@@ -14275,13 +14275,13 @@ def select_remote_source(index: int):
                       "Switches the picture without retuning anything: the "
                       "tuner keeps doing exactly what it was doing, and mpv "
                       "is pointed at it once its lock is confirmed.\n\n"
-                      "In diversity, Rx 1 and Rx 2 are one receiver as far "
-                      "as the picture goes, so either id brings back the "
-                      "combined pair. Refused under Tri-Watch, which chooses "
+                      "In diversity, watching either receiver ends "
+                      "diversity and shows that receiver alone; both stay "
+                      "tuned. Refused under Tri-Watch, which chooses "
                       "what is on screen itself, and outside RF mode, where "
                       "returning to a tuner means tuning it.")
 def watch_local_receiver(rid: int):
-    global displayed_receiver_id, mpv_running_for_rf, rf_tuned_at
+    global displayed_receiver_id, mpv_running_for_rf, rf_tuned_at, diversity_enabled
     if rid not in (1, 2):
         raise HTTPException(status_code=404,
                             detail="Local receivers are 1 and 2; a Remote Rx "
@@ -14299,12 +14299,32 @@ def watch_local_receiver(rid: int):
         # watching it would be a cover with nothing behind it.
         raise HTTPException(status_code=409,
                             detail="Rx 2 is not locked on anything")
-    target = 2 if (rid == 2 and not diversity_enabled) else None
+    target = 2 if rid == 2 else None
     if not tune_lock.acquire(timeout=5):
         raise HTTPException(status_code=503,
                             detail="Busy with a tune - try again")
     try:
-        if displayed_receiver_id == target and mpv_running_for_rf:
+        # Watching one receiver ends diversity: that receiver, alone, is
+        # what was asked for (Justin, 1 Dec 2026). Left running, the
+        # button "succeeded" but the picture stayed on the combiner's
+        # output, which after a while away took ages to show anything.
+        # Both tuners stay tuned; only the combining stops. The saved
+        # state follows, so a restart resumes the receiver that was
+        # watched rather than putting diversity back.
+        left_diversity = False
+        if diversity_enabled:
+            stop_diversity_combiner()
+            diversity_enabled = False
+            left_diversity = True
+            div_cfg = config.get('diversity') or {}
+            plug = (div_cfg.get('rcv2_plug', 'b') if rid == 2
+                    else div_cfg.get('rcv1_plug', 'a'))
+            st = load_last_state() or {}
+            if st.get("mode") == "rf" and str(st.get("plug", "")).lower() == "diversity":
+                save_last_state(dict(st, plug=plug))
+            print(f"[watch] Rx {rid} on screen - diversity off")
+        if (not left_diversity and displayed_receiver_id == target
+                and mpv_running_for_rf):
             return {"ok": True, "receiver": rid, "changed": False}
         # The same hand-off a tune does, without the tune: raise the
         # cover, drop the old picture, and let rf_mpv_lifecycle_monitor
@@ -14321,6 +14341,7 @@ def watch_local_receiver(rid: int):
     finally:
         tune_lock.release()
     return {"ok": True, "receiver": rid, "changed": True,
+            "diversity_ended": left_diversity,
             "on_screen": active_receiver_id()}
 
 
