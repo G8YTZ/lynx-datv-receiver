@@ -35,7 +35,8 @@ def load_renderer():
     tree = ast.parse(src)
     want = {"_bar_cells", "render_lynx_bar", "_on_air_mhz", "_fit_name_loc",
             "render_callsign_chip", "_lynx_box", "_corner_numbers",
-            "render_corner_boxes", "_ui_space"}
+            "render_corner_boxes", "_ui_space", "_dvbt_standard",
+            "_source_view"}
     consts = {"CHIP_W", "CHIP_H", "CORNER_MARGIN", "UI_W", "UI_H", "UI_SIZE", "UI_FULL_SIZE_LINES"}
     ns = {"cairo": cairo}
     for node in tree.body:
@@ -155,6 +156,20 @@ STREAM = {"mode": "stream", "locked": True, "stream_name": "Lenham",
           "stream_bitrate_kbps": 610, "stream_video_codec": "H265",
           "stream_audio_codec": "AAC", "lynx_bar_secs": 15}
 
+# DVB-T2 off the HDHomeRun, with the Picotuner's leftovers still in the
+# shared fields - none of them may show.
+DVBT2 = {"mode": "dvbt", "dvbt_locked": True, "locked": False,
+         "frequency": 741.5, "sr_ks": 333, "mer": 9.1, "margin": 3.2,
+         "callsign": "G8YTZ", "rx_name": "Home", "rx_locator": "JO01AJ",
+         "hdhr_frequency_hz": 530000000, "hdhr_lock_mode": "t8dvbt2",
+         "dvbt_snq": 87, "dvbt_seq": 100, "hdhr_bitrate_bps": 40200000,
+         "hdhr_service_name": "BBC ONE Lon HD",
+         "stream_video_codec": "H264", "stream_audio_codec": "AAC",
+         "lynx_bar_secs": 15}
+ATSC3 = dict(DVBT2, hdhr_lock_mode="atsc3", hdhr_frequency_hz=599000000,
+             hdhr_service_name="WXYZ-HD", hdhr_bitrate_bps=19300000,
+             stream_video_codec="HEVC", stream_audio_codec="AC4")
+
 
 def meters(cr, ov):
     """Where the PPM meter and the magic eye actually sit, as outlines.
@@ -196,6 +211,7 @@ def main():
              ("diversity-one-down", DIVERSITY_ONE, 1.0),
              ("diversity-widest", DIVERSITY_WIDE, 1.0),
              ("stream", STREAM, 1.0),
+             ("dvbt2", DVBT2, 1.0), ("atsc3", ATSC3, 1.0),
              ("rising-25", LOCKED, 0.25), ("rising-60", LOCKED, 0.60)]
     for name, st, p in shots:
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
@@ -216,6 +232,8 @@ def main():
                      ("diversity-one-down", DIVERSITY_ONE),
                      ("searching", SEARCHING),
                      ("stream", STREAM),
+                     ("dvbt2", DVBT2), ("atsc3", ATSC3),
+                     ("dvbt2-searching", dict(DVBT2, dvbt_locked=False)),
                      ("idle", dict(SEARCHING, mode="idle")),
                      ("qo100", dict(LOCKED, downlink_frequency=10491.500,
                                     frequency=741.5))):

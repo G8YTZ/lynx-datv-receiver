@@ -23,7 +23,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "lynx_overlay.py")
 
-WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space")
+WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space",
+              "_dvbt_standard", "_source_view")
 WANT_CONSTS = ("UI_W", "UI_H", "UI_SIZE", "UI_FULL_SIZE_LINES")
 WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
@@ -294,6 +295,113 @@ class CornerTests(unittest.TestCase):
                 self.nums(st)
 
 
+class DvbtTests(unittest.TestCase):
+    """DVB-T and ATSC from the HDHomeRun. Both are mode "dvbt".
+
+    The bug these pin down: the graphics read "frequency", "mer" and
+    "locked", which are the PICOTUNER's, so an HDHomeRun picture got
+    the Picotuner's last frequency, symbol rate and lock in the bar.
+    """
+
+    def setUp(self):
+        self.ns, self.cls, self.state, _ = load()
+
+    # The Picotuner's leftovers, which must never show.
+    PICO = {"locked": False, "frequency": 741.5, "downlink_frequency": 10491.5,
+            "sr_ks": 333, "modcod": "QPSK 2/3", "mer": 9.1, "margin": 3.2,
+            "callsign": "G8YTZ", "online": True}
+    T2 = dict(PICO, mode="dvbt", dvbt_locked=True,
+              hdhr_frequency_hz=530000000, hdhr_lock_mode="t8dvbt2",
+              dvbt_snq=87, dvbt_seq=100, hdhr_bitrate_bps=40200000,
+              hdhr_service_name="BBC ONE Lon HD",
+              stream_video_codec="H264", stream_audio_codec="AAC")
+
+    def cells(self, st):
+        return dict((c[0], c[1]) for c in self.ns["_bar_cells"](st))
+
+    def test_the_standard_names(self):
+        f = self.ns["_dvbt_standard"]
+        self.assertEqual("DVB-T2 8 MHz", f("t8dvbt2"))
+        self.assertEqual("DVB-T 8 MHz", f("t8dvbt"))
+        self.assertEqual("DVB-T 7 MHz", f("t7dvbt"))
+        self.assertEqual("ATSC 3.0 6 MHz", f("atsc3"))
+        self.assertEqual("ATSC 1.0 6 MHz", f("8vsb"))
+        self.assertEqual("8 MHz", f("t8dvbt2", locked=False))
+        self.assertEqual("", f(""))
+        self.assertEqual("", f(None))
+
+    def test_the_bar_shows_the_hdhomerun_not_the_picotuner(self):
+        c = self.cells(self.T2)
+        self.assertEqual("530.000 MHz", c["FREQUENCY"])
+        self.assertEqual("DVB-T2 8 MHz", c["MODE"])
+        self.assertEqual("40.2 Mb/s", c["RATE"])
+        self.assertEqual("87 %", c["SNQ"])
+        self.assertEqual("100 %", c["SEQ"])
+        self.assertEqual("H264/AAC", c["CODEC"])
+        for gone in ("SYMBOL RATE", "MER", "MARGIN"):
+            self.assertNotIn(gone, c)
+
+    def test_the_bar_is_not_dimmed_by_the_picotuner(self):
+        dims = [c[2] for c in self.ns["_bar_cells"](self.T2)]
+        self.assertFalse(any(dims))
+
+    def test_atsc(self):
+        st = dict(self.T2, hdhr_lock_mode="atsc3", hdhr_frequency_hz=599000000)
+        c = self.cells(st)
+        self.assertEqual("599.000 MHz", c["FREQUENCY"])
+        self.assertEqual("ATSC 3.0 6 MHz", c["MODE"])
+        st = dict(st, hdhr_lock_mode="8vsb")
+        self.assertEqual("ATSC 1.0 6 MHz", self.cells(st)["MODE"])
+
+    def test_the_corner_box(self):
+        big, lines, dim = self.ns["_corner_numbers"](self.T2)
+        self.assertEqual("530.000 MHz", big)
+        self.assertEqual([("MODE", "DVB-T2 8 MHz", False),
+                          ("SNQ/SEQ", "87/100 %", False)], lines)
+        self.assertFalse(dim)
+
+    def test_searching(self):
+        st = dict(self.T2, dvbt_locked=False, dvbt_snq=0, dvbt_seq=0)
+        big, lines, dim = self.ns["_corner_numbers"](st)
+        self.assertEqual("530.000 MHz", big)
+        self.assertEqual([("MODE", "8 MHz", True)], lines)
+        self.assertTrue(dim)
+        self.assertNotIn("SNQ", self.cells(st))
+
+    def test_the_station_name(self):
+        v = self.ns["_source_view"](self.T2)
+        self.assertEqual("BBC ONE Lon HD", v["callsign"])
+        self.assertEqual("", v["callsign_locator"])
+        st = dict(self.T2, hdhr_callsign="G4XYZ", hdhr_callsign_name="Fred",
+                  hdhr_callsign_locator="IO91")
+        v = self.ns["_source_view"](st)
+        self.assertEqual(("G4XYZ", "Fred", "IO91"),
+                         (v["callsign"], v["callsign_name"],
+                          v["callsign_locator"]))
+
+    def test_the_new_station_trigger_follows_the_hdhomerun(self):
+        o = self.cls()
+        self.state.clear()
+        self.state.update(self.T2)
+        self.assertEqual("BBC ONE Lon HD", o._bar_trigger_signature())
+        self.state["dvbt_locked"] = False
+        self.state["locked"] = True          # the Picotuner, irrelevant
+        self.assertIsNone(o._bar_trigger_signature())
+
+    def test_other_modes_are_untouched(self):
+        st = dict(self.PICO, mode="rf")
+        self.assertIs(st, self.ns["_source_view"](st))
+
+    def test_nothing_known_is_not_a_crash(self):
+        for st in ({"mode": "dvbt"},
+                   {"mode": "dvbt", "hdhr_frequency_hz": "x",
+                    "dvbt_snq": "y", "hdhr_bitrate_bps": "z",
+                    "dvbt_locked": True}):
+            with self.subTest(st):
+                self.ns["_bar_cells"](st)
+                self.ns["_corner_numbers"](st)
+
+
 class WhichCornersTests(unittest.TestCase):
     """Which modes get the Lynx boxes and which keep the old text."""
 
@@ -325,8 +433,13 @@ class WhichCornersTests(unittest.TestCase):
         self.assertFalse(self.boxes(mode="rf", online=False))
         self.assertFalse(self.boxes(mode="idle", online=False))
 
-    def test_dvbt_keeps_the_old_text_for_now(self):
-        self.assertFalse(self.boxes(mode="dvbt", online=True))
+    def test_dvbt_and_atsc_get_the_boxes(self):
+        self.assertTrue(self.boxes(mode="dvbt", online=True))
+
+    def test_dvbt_needs_no_picotuner(self):
+        """The HDHomeRun is a tuner of its own; the Picotuner can be
+        off altogether."""
+        self.assertTrue(self.boxes(mode="dvbt", online=False))
 
     def test_tri_watch_searching_keeps_its_own_layout(self):
         self.assertFalse(self.boxes(mode="rf", online=True,
@@ -417,6 +530,18 @@ class WidthTests(unittest.TestCase):
                   mer_a=23.4, mer_b=19.8, margin_a=-2.5, margin_b=-4.5)
         g = self.gap(self.ns["_bar_cells"](st))
         self.assertGreater(g, 26.0, "the widest real signal overflows")
+
+    def test_a_dvbt2_mux_fits(self):
+        st = {"mode": "dvbt", "dvbt_locked": True, "callsign": "G8YTZ",
+              "hdhr_frequency_hz": 690000000, "hdhr_lock_mode": "t8dvbt2",
+              "dvbt_snq": 100, "dvbt_seq": 100, "hdhr_bitrate_bps": 40200000,
+              "hdhr_service_name": "BBC ONE Lon HD",
+              "stream_video_codec": "H264", "stream_audio_codec": "AAC"}
+        for w in (1280, 1920):
+            with self.subTest(w):
+                k, vw, vh = self.ns["_ui_space"](w, w * 9 // 16)
+                g = self.gap(self.ns["_bar_cells"](st), screen_w=vw)
+                self.assertGreater(g, 26.0, "the DVB-T2 row overflows")
 
     def test_it_fits_on_every_screen_size(self):
         """The test that would have caught G8KOE's 720p screen: the
