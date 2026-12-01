@@ -12,7 +12,7 @@ All notable changes to Lynx are documented here, in reverse chronological order.
 - **Pathfinder plots from the site that actually heard the signal.** A Remote Rx contact is measured from the Remote, not from home.
 
 **Fixed**
-- **On a 720p screen the Lynx Bar ran off its own end**: MER ran into the magic eye and the margin off the screen, and the corner boxes covered half as much of the picture again. The Lynx graphics were drawn in fixed pixels sized for 1080p. They are now laid out at 1920 x 1080 and scaled to the screen, so they look the same on 720p, 1080p and 4K, and on squarer screens too. Found by G8KOE.
+- **On a 720p screen the Lynx Bar ran off its own end**: MER ran into the magic eye and the margin off the screen, and the corner boxes covered half as much of the picture again. The Lynx graphics were drawn in fixed pixels sized for 1080p. They now shrink to fit any screen below 1080p, squarer ones included; 1080p is unchanged; and on a 4K screen they grow to 1.5 times their 1080p size rather than the full 2, so they are a little less prominent there. The Lynx Bar also keeps its design width, centred, rather than stretching across a wide screen, which bunched all its text up at the left-hand end. Found by G8KOE.
 - Header buttons on the receiver page could swallow a click, the Remote Rx Update button included.
 - The Lynx Bar's timeout setting never reached the screen; the bar showed the tuner's IF rather than the on-air frequency; and a shadow bug doubled the darkness of every box on the television.
 
