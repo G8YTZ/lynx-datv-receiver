@@ -17046,9 +17046,12 @@ function localWatchHtml(rid, s) {
               : !rf ? 'Not in RF mode - tune or choose a preset to return to a receiver'
               : (rid === 2 && !bLocked ? 'Rx 2 is not tuned to anything' : '');
     const label = '&#x25B6; Watch';
+    // The note goes on a wrapper: Bootstrap gives a disabled button
+    // pointer-events: none, so a title on the button itself never shows.
     return why
-        ? '<button class="btn btn-sm btn-outline-secondary py-0 px-2" ' + style
-          + ' disabled title="' + why + '">' + label + '</button>'
+        ? '<span title="' + why + '" style="float:right; margin-right:8px; cursor:help;">'
+          + '<button class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75em;"'
+          + ' disabled>' + label + '</button></span>'
         : '<button class="btn btn-sm btn-outline-success py-0 px-2" ' + style
           // stopPropagation: a click on the button must not also open
           // or shut the panel it sits on.
@@ -17072,8 +17075,9 @@ function remoteWatchHtml(rem, s) {
               : (!rem.online ? 'Not heard from'
                  : (live ? '' : 'No video arriving yet'));
     return why
-        ? '<button class="btn btn-sm btn-outline-secondary py-0 px-2" ' + style
-          + ' disabled title="' + why + '">&#x25B6; Watch</button>'
+        ? '<span title="' + why + '" style="float:right; margin-right:8px; cursor:help;">'
+          + '<button class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75em;"'
+          + ' disabled>&#x25B6; Watch</button></span>'
         : '<button class="btn btn-sm btn-outline-success py-0 px-2" ' + style
           + ' onclick="event.stopPropagation(); playSlave(' + rem.index + ')">'
           + '&#x25B6; Watch</button>';
