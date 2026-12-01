@@ -14070,8 +14070,15 @@ def _start_stream_impl(req: StreamRequest):
     # because the stream happens to be on screen right now. The
     # RF/network bandwidth this normally frees up is a deliberate,
     # accepted trade-off for anyone who's turned this on.
-    if not tri_watch_enabled:
+    # A Remote Rx arrives by this path too, and is NOT a stream in that
+    # sense: it is another receiver, and the local tuners carry on as they
+    # were, so that their Watch buttons can put them straight back on
+    # screen. Detuned, Rx 1 came back from a Remote "on screen" with an
+    # Unlocked magic eye over a good signal, tuned to nothing (1 Dec 2026).
+    is_remote_rx = req.url == f"udp://@:{REMOTE_VIDEO_OUT_PORT}"
+    if not tri_watch_enabled and not is_remote_rx:
         picotuner_cmd(f"[to@wh] rcv={picotuner_rcv('a')} fplug=a offset=0 freq=0 srate=333")
+    if not tri_watch_enabled:
         # Same reasoning as the detune above, and as _tune_impl()'s own
         # switching-away-from-diversity branch: a combiner left running
         # with nothing consuming its output reads both Picotuner TS
