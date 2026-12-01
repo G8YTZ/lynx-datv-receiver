@@ -915,8 +915,15 @@ def poll_status():
             # other receiver, so the old stream_is_remote test
             # would never fire and the OSD would quietly show a
             # Slave using Rx 1's callsign and MER.
+            #
+            # Only while the source IS a receiver. lynx_app.py's
+            # active_receiver_id() already returns None outside RF
+            # mode; checked here too because this branch rewrites the
+            # mode to "rf", and doing that to a stream would take its
+            # Lynx Bar and corner boxes away with it.
             _active = lynx.get('active_receiver')
-            if _active is not None and _active >= 11:
+            if (state["mode"] == "rf" and _active is not None
+                    and _active >= 11):
                 for _rem in data.get('remotes', []):
                     if _rem.get('index') == _active - 11:
                         _remote_display = _rem
@@ -1133,6 +1140,15 @@ def _source_view(state):
     picture, because those are what "frequency", "mer" and "locked"
     hold. One translation, so all three agree and none can drift.
     """
+    if state.get("mode") == "stream":
+        # "locked" is the Picotuner's, which a stream does not use - it
+        # plays with the tuner off. A stream on screen is the stream
+        # received, as far as the graphics are concerned: without this
+        # a stream never counted as a new station, so the Lynx Bar only
+        # showed one if it happened to be up already.
+        v = dict(state)
+        v["locked"] = True
+        return v
     if state.get("mode") != "dvbt":
         return state
     v = dict(state)

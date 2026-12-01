@@ -388,6 +388,16 @@ class DvbtTests(unittest.TestCase):
         self.state["locked"] = True          # the Picotuner, irrelevant
         self.assertIsNone(o._bar_trigger_signature())
 
+    def test_a_stream_raises_the_bar_with_the_picotuner_off(self):
+        """G8KOE-style: the bar is down, a stream is chosen. The
+        Picotuner is not locked - it is not in use - and that must not
+        stop the stream counting as a new station."""
+        o = self.cls()
+        self.state.clear()
+        self.state.update({"mode": "stream", "locked": False,
+                           "stream_name": "Lenham"})
+        self.assertEqual("Lenham", o._bar_trigger_signature())
+
     def test_other_modes_are_untouched(self):
         st = dict(self.PICO, mode="rf")
         self.assertIs(st, self.ns["_source_view"](st))
