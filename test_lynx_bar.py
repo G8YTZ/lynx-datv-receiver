@@ -379,6 +379,16 @@ class DvbtTests(unittest.TestCase):
         self.assertEqual("", v["stream_name"])
         self.assertNotIn("CODEC", self.cells(st))
 
+    def test_searching_keeps_the_width_it_was_tuned_to(self):
+        """The device's lock mode drops to "none" a second after an
+        unlocked tune, and the bandwidth went with it."""
+        st = dict(self.T2, dvbt_locked=False, hdhr_lock_mode="none",
+                  hdhr_tuned_mode="atsc3")
+        self.assertEqual("6 MHz", self.cells(st)["MODE"])
+        st = dict(st, hdhr_tuned_mode="")
+        self.assertNotIn("MODE", self.cells(st))
+        self.assertEqual("", self.ns["_dvbt_standard"]("none"))
+
     def test_the_station_name(self):
         v = self.ns["_source_view"](self.T2)
         self.assertEqual("BBC ONE Lon HD", v["callsign"])

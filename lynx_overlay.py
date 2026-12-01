@@ -702,6 +702,7 @@ def poll_status():
             state["hdhr_online"] = bool(hh.get('online', False))
             state["dvbt_locked"] = bool(hh.get('locked', False))
             state["hdhr_lock_mode"] = hh.get('lock_mode', "") or ""
+            state["hdhr_tuned_mode"] = hh.get('tuned_mode', "") or ""
             state["dvbt_level"] = hh.get('level', "")
             state["dvbt_snq"] = hh.get('snq', "")
             state["dvbt_seq"] = hh.get('seq', "")
@@ -1117,7 +1118,7 @@ def _dvbt_standard(mode_name, locked=True):
     only once locked, as the old corner did: before that, the tuner has
     not decided what it is receiving."""
     mode_name = mode_name or ""
-    if not mode_name:
+    if not mode_name or mode_name == "none":   # the device, unlocked
         return ""
     if mode_name == "atsc3":
         std, bw = "ATSC 3.0", "6 MHz"
@@ -1187,7 +1188,12 @@ def _source_view(state):
         "callsign_locator": (state.get("hdhr_callsign_locator") or "") if call else "",
         "frequency": mhz, "downlink_frequency": None,
         "sr_ks": None,
-        "modcod": _dvbt_standard(state.get("hdhr_lock_mode"), locked) or None,
+        # What it is locked to; searching, what it was tuned to - the
+        # device's own lock mode reads "none" by then.
+        "modcod": _dvbt_standard(
+            (state.get("hdhr_lock_mode") if locked else "")
+            or state.get("hdhr_tuned_mode")
+            or state.get("hdhr_lock_mode"), locked) or None,
         "mer": None, "margin": None, "diversity_enabled": False,
         # The codecs come from what mpv is decoding, which the poll puts
         # in the stream fields for dvbt as well - and keeps from the last

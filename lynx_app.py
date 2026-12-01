@@ -4773,6 +4773,10 @@ _hdhr_features_failed: dict = {}
 # The device Lynx last tuned: the one whose picture is on screen while in
 # DVB-T2 / ATSC 3.0 mode. Set by the tune route.
 hdhr_active_device = None
+# The modulation last tuned on the active device. The device's own
+# lock_mode drops to "none" within a second when nothing locks, so the
+# Lynx Bar lost the channel width it was searching on (1 Dec 2026).
+hdhr_tuned_modulation = ""
 
 
 def hdhr_device_modulations(device_id):
@@ -4878,6 +4882,9 @@ def _hdhr_block(d):
         "online": d["online"],
         "locked": d["locked"],
         "lock_mode": d["lock_mode"],
+        # What was asked for, which holds while nothing is locked.
+        "tuned_mode": (hdhr_tuned_modulation
+                       if d["device_id"] == hdhr_active_device else ""),
         "level": d["signal_strength"],
         "snq": d["signal_quality"],
         "seq": d["symbol_quality"],
@@ -13246,8 +13253,9 @@ def _tune_dvbt_impl(req: DvbtTuneRequest):
     _dev = hdhr_device_for(req.modulation, req.device_id)
     hdhr_choose_tuner(_dev)
     source = hdhr_source(_dev)
-    global hdhr_active_device
+    global hdhr_active_device, hdhr_tuned_modulation
     hdhr_active_device = _dev
+    hdhr_tuned_modulation = req.modulation
 
     # Lynx is changing source, so whatever was being received is no
     # longer being listened to - same reason and same placement as in
