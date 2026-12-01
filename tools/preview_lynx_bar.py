@@ -36,7 +36,7 @@ def load_renderer():
     want = {"_bar_cells", "render_lynx_bar", "_on_air_mhz", "_fit_name_loc",
             "render_callsign_chip", "_lynx_box", "_corner_numbers",
             "render_corner_boxes", "_ui_space"}
-    consts = {"CHIP_W", "CHIP_H", "CORNER_MARGIN", "UI_W", "UI_H", "UI_UPSCALE"}
+    consts = {"CHIP_W", "CHIP_H", "CORNER_MARGIN", "UI_W", "UI_H", "UI_SIZE", "UI_FULL_SIZE_LINES"}
     ns = {"cairo": cairo}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in want:
@@ -230,7 +230,8 @@ def main():
     # 1920 x 1080 space, scaled to the real screen by _ui_space(). A
     # 720p screen is what G8KOE has; 4K is the ROCK's SRT output.
     import math
-    for sw, sh, tag in ((1280, 720, "720p"), (3840, 2160, "2160p"),
+    for sw, sh, tag in ((1280, 720, "720p"), (1920, 1080, "1080p"),
+                        (3840, 2160, "2160p"),
                         (1024, 768, "4x3")):
         k, vw, vh = ns["_ui_space"](sw, sh)
         for what, st in (("bar", DIVERSITY_WIDE), ("corners", DIVERSITY)):

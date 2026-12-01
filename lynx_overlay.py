@@ -1188,15 +1188,23 @@ CHIP_W, CHIP_H = 236, 100      # the callsign chip, bar and corner alike
 # off the screen. On 1080p nothing changes; on 4K they stop being half
 # size.
 UI_W, UI_H = 1920.0, 1080.0
-# Above 1080p the graphics grow only part of the way with the screen:
-# full scale made them as large on 4K as on 1080p, which is more than a
-# 4K picture needs, and none left them too small to read. 0.5 is half
-# way: 1.5x their 1080p size on a 4K screen.
-UI_UPSCALE = 0.5
+# How large the graphics are, as a share of their full layout size,
+# chosen on a 4K screen and then adopted for 1080p too: 0.75 of the
+# layout from 1080p upwards. Screens of 720 lines or fewer keep the
+# full layout size, because they tend to be small physical screens
+# where smaller graphics would stop being readable. In between, the
+# share moves smoothly from one to the other, so no screen size sits
+# on a jump.
+UI_SIZE = 0.75
+UI_FULL_SIZE_LINES = 720.0
 
 
 def _ui_space(width, height):
     """(scale, virtual width, virtual height) for a real screen size.
+
+    The scale is the screen's ratio to 1920 x 1080 times the share in
+    UI_SIZE - so 0.75 on 1080p, 1.5 on 4K, and on 720p the full 0.667
+    that fits the layout exactly.
 
     The SMALLER ratio, so the 1920-wide layout always fits across:
     a 16:9 screen gets exactly 1920 x 1080, a squarer one (4:3, 5:4)
@@ -1206,7 +1214,15 @@ def _ui_space(width, height):
     r = min(width / UI_W, height / UI_H)
     if r <= 0:
         return 1.0, float(width), float(height)
-    k = r if r <= 1.0 else 1.0 + (r - 1.0) * UI_UPSCALE
+    lines = r * UI_H                    # the screen's size in 16:9 terms
+    if lines <= UI_FULL_SIZE_LINES:
+        share = 1.0
+    elif lines >= UI_H:
+        share = UI_SIZE
+    else:
+        t = (lines - UI_FULL_SIZE_LINES) / (UI_H - UI_FULL_SIZE_LINES)
+        share = 1.0 + (UI_SIZE - 1.0) * t
+    k = r * share
     return k, width / k, height / k
 CORNER_MARGIN = 40              # from the screen edge; clear of overscan
 

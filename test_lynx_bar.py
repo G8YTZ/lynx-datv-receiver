@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "lynx_overlay.py")
 
 WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space")
-WANT_CONSTS = ("UI_W", "UI_H", "UI_UPSCALE")
+WANT_CONSTS = ("UI_W", "UI_H", "UI_SIZE", "UI_FULL_SIZE_LINES")
 WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
                 "toggle_lynx_bar", "apply_lynx_bar_command",
@@ -382,8 +382,11 @@ class ScaleTests(unittest.TestCase):
         self.ns, _, _, _ = load()
         self.space = self.ns["_ui_space"]
 
-    def test_1080p_is_untouched(self):
-        self.assertEqual((1.0, 1920.0, 1080.0), self.space(1920, 1080))
+    def test_1080p_is_three_quarter_size(self):
+        """The 4K look, adopted for 1080p as well."""
+        k, vw, vh = self.space(1920, 1080)
+        self.assertAlmostEqual(0.75, k)
+        self.assertAlmostEqual(2560, vw)
 
     def test_720p_is_the_same_layout_scaled_down(self):
         k, vw, vh = self.space(1280, 720)
@@ -391,23 +394,30 @@ class ScaleTests(unittest.TestCase):
         self.assertAlmostEqual(1920, vw)
         self.assertAlmostEqual(1080, vh)
 
-    def test_4k_grows_only_part_of_the_way(self):
-        """1.5x the 1080p size: full scale was more than a 4K picture
-        needs, and none left the graphics too small to read."""
+    def test_4k_looks_the_same_as_1080p(self):
+        """The same share of the picture as on 1080p: 1.5 against 0.75,
+        on twice the lines."""
         k, vw, vh = self.space(3840, 2160)
         self.assertAlmostEqual(1.5, k)
         self.assertAlmostEqual(2560, vw)
         self.assertAlmostEqual(1440, vh)
 
+    def test_720p_keeps_the_full_layout_size(self):
+        """Small screens: smaller graphics would stop being readable."""
+        k, vw, vh = self.space(1280, 720)
+        self.assertAlmostEqual(2 / 3, k)
+        self.assertAlmostEqual(1920, vw)
+
     def test_growth_is_smooth_above_1080p(self):
-        """No jump at 1080p, and a bigger screen never gets smaller
-        graphics than a smaller one."""
+        """No jump at 720p or 1080p, and a bigger screen never gets
+        smaller graphics than a smaller one."""
         last = 0.0
-        for h in (1080, 1200, 1440, 1600, 2160, 4320):
+        for h in (480, 600, 720, 768, 800, 900, 1000, 1080, 1200, 1440,
+                  1600, 2160, 4320):
             k = self.space(h * 16 / 9, h)[0]
             self.assertGreaterEqual(k, last)
             last = k
-        self.assertAlmostEqual(1.0, self.space(1920, 1080)[0])
+        self.assertAlmostEqual(0.75, self.space(1920, 1080)[0])
 
     def test_a_squarer_screen_keeps_the_full_width(self):
         """4:3 and 5:4 get every column of the layout, and the spare
