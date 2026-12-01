@@ -24,7 +24,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "lynx_overlay.py")
 
 WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space",
-              "_dvbt_standard", "_source_view")
+              "_dvbt_standard", "_source_view", "_video_label",
+              "_codec_name")
 WANT_CONSTS = ("UI_W", "UI_H", "UI_SIZE", "UI_FULL_SIZE_LINES")
 WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
@@ -385,6 +386,40 @@ class DvbtTests(unittest.TestCase):
         self.assertEqual("", v["stream_name"])
         self.assertNotIn("CODEC", self.cells(st))
 
+    def test_the_incoming_resolution(self):
+        """Ian's request: the picture's size, as Enigma2 and Apple TV
+        show it, sharing the codec's column."""
+        st = dict(self.T2, video_in={"height": 1080, "fps": 25,
+                                     "interlaced": True})
+        self.assertEqual("1080i25 H264", self.cells(st)["VIDEO"])
+        self.assertNotIn("CODEC", self.cells(st))
+        f = self.ns["_video_label"]
+        self.assertEqual("2160p50", f({"height": 2160, "fps": 50, "range": "PQ"}))
+        self.assertEqual("576p29.97", f({"height": 576, "fps": 29.97}))
+        self.assertEqual("720p", f({"height": 720}))
+        for bad in (None, {}, {"height": 0}, {"height": "x"}, "rubbish"):
+            self.assertEqual("", f(bad))
+
+    def test_a_batc_stream_is_not_called_h265(self):
+        """The Picotuner's last codec leaked onto every stream."""
+        st = {"mode": "stream", "stream_name": "GB3HV", "codec": "H265",
+              "stream_video_codec": "h264",
+              "video_in": {"height": 720, "fps": 25, "codec": "H264"}}
+        self.assertEqual("720p25 H264", self.cells(st)["VIDEO"])
+        st["video_in"] = None
+        self.assertEqual("h264", self.cells(st)["CODEC"])
+
+    def test_the_decoded_codec_wins(self):
+        st = dict(self.T2, video_in={"height": 2160, "fps": 50,
+                                     "codec": "HEVC"})
+        self.assertEqual("2160p50 H265", self.cells(st)["VIDEO"])
+
+    def test_no_resolution_while_searching(self):
+        """mpv's last frame lingers; its size is not news."""
+        st = dict(self.T2, dvbt_locked=False,
+                  video_in={"height": 1080, "fps": 25})
+        self.assertNotIn("VIDEO", self.cells(st))
+
     def test_searching_keeps_the_width_it_was_tuned_to(self):
         """The device's lock mode drops to "none" a second after an
         unlocked tune, and the bandwidth went with it."""
@@ -551,6 +586,8 @@ class WidthTests(unittest.TestCase):
         return (avail - total) / max(1, len(cells) - 1)
 
     FULL = {"mode": "rf", "locked": True, "callsign": "G8YTZ",
+            "video_in": {"height": 2160, "fps": 50, "interlaced": False,
+                         "range": "PQ"},
             "frequency": 438.021, "sr_ks": 333, "sr_units": "kS/s",
             "modcod": "QPSK 9/10", "mer": 23.4, "margin": 17.0,
             "codec": "H265", "audio_codec": "AAC"}
@@ -610,7 +647,14 @@ class WidthTests(unittest.TestCase):
             with self.subTest((w, h)):
                 k, vw, vh = space(w, h)
                 g = self.gap(self.ns["_bar_cells"](st), screen_w=vw)
-                self.assertGreater(g, 26.0, "overflows at %dx%d" % (w, h))
+                # 20, not 26, since the incoming resolution joined the
+                # codec column (1 Dec 2026): this row - 10 GHz, 27500,
+                # 32APSK, both margins negative, in diversity, at 2160p -
+                # pins the gap at its floor and runs about 11 px into the
+                # bar's 26 px end padding. Checked by eye in the preview
+                # (bar-res-widest.png): still inside the bar. A row that
+                # real is unlikely; one that overflows the bar is not OK.
+                self.assertGreater(g, 20.0, "overflows at %dx%d" % (w, h))
 
 
 class ScaleTests(unittest.TestCase):
