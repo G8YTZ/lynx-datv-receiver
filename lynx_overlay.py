@@ -1503,11 +1503,14 @@ def _corner_numbers(state):
         except (TypeError, ValueError):
             return None
 
+    # Read through the view, so "locked" is the source's own: a stream
+    # was dimmed by the Picotuner's lock, which is never set while a
+    # stream plays (1 Dec 2026), and DVB-T by the wrong tuner's.
     state = _source_view(state)
+    locked = bool(state.get("locked"))
     if state.get("dvbt_view"):
         # The frequency, then the standard and SNQ/SEQ - the pair that
         # sits where an RF receiver's MER/D does.
-        locked = bool(state.get("locked"))     # the HDHomeRun's, now
         lines = []
         if state.get("modcod"):
             lines.append(("MODE", str(state["modcod"]), not locked))

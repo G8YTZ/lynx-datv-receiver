@@ -275,6 +275,12 @@ class CornerTests(unittest.TestCase):
                          lines)
         self.assertFalse(dim)
 
+    def test_a_stream_is_not_dimmed_by_the_picotuner(self):
+        """The Picotuner is off, or searching, while a stream plays."""
+        _b, lines, dim = self.nums(dict(self.STREAM, locked=False))
+        self.assertFalse(dim)
+        self.assertFalse(any(l[2] for l in lines))
+
     def test_a_stream_with_no_rate_yet_says_its_link(self):
         big, _l, _d = self.nums(dict(self.STREAM, stream_bitrate_kbps=None))
         self.assertEqual("SRT", big)
