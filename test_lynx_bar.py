@@ -24,7 +24,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "lynx_overlay.py")
 
 WANT_FUNCS = ("_bar_cells", "_on_air_mhz", "_corner_numbers", "_ui_space",
-              "_dvbt_standard", "_source_view", "_video_label")
+              "_dvbt_standard", "_source_view", "_video_label",
+              "_codec_name")
 WANT_CONSTS = ("UI_W", "UI_H", "UI_SIZE", "UI_FULL_SIZE_LINES")
 WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "update_lynx_bar", "show_lynx_bar", "hide_lynx_bar",
@@ -398,6 +399,20 @@ class DvbtTests(unittest.TestCase):
         self.assertEqual("720p", f({"height": 720}))
         for bad in (None, {}, {"height": 0}, {"height": "x"}, "rubbish"):
             self.assertEqual("", f(bad))
+
+    def test_a_batc_stream_is_not_called_h265(self):
+        """The Picotuner's last codec leaked onto every stream."""
+        st = {"mode": "stream", "stream_name": "GB3HV", "codec": "H265",
+              "stream_video_codec": "h264",
+              "video_in": {"height": 720, "fps": 25, "codec": "H264"}}
+        self.assertEqual("720p25 H264", self.cells(st)["VIDEO"])
+        st["video_in"] = None
+        self.assertEqual("h264", self.cells(st)["CODEC"])
+
+    def test_the_decoded_codec_wins(self):
+        st = dict(self.T2, video_in={"height": 2160, "fps": 50,
+                                     "codec": "HEVC"})
+        self.assertEqual("2160p50 H265", self.cells(st)["VIDEO"])
 
     def test_no_resolution_while_searching(self):
         """mpv's last frame lingers; its size is not news."""

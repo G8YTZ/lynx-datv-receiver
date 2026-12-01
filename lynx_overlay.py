@@ -1153,6 +1153,11 @@ def _source_view(state):
         # showed one if it happened to be up already.
         v = dict(state)
         v["locked"] = True
+        # "codec" is the Picotuner's, from its last RF station: every
+        # BATC stream came up as H265 (1 Dec 2026). A stream's own are
+        # in the stream fields.
+        v["codec"] = None
+        v["audio_codec"] = None
         return v
     if state.get("mode") != "dvbt":
         if state.get("stream_name"):
@@ -1234,6 +1239,13 @@ def _video_label(vin):
     return label
 
 
+def _codec_name(name):
+    """mpv's video-format, as the bar writes codecs: HEVC is H265."""
+    name = str(name or "").upper().replace(".", "")
+    return {"HEVC": "H265", "AVC": "H264", "AVC1": "H264",
+            "MPEG2VIDEO": "MPEG2"}.get(name, name)
+
+
 def _bar_cells(state):
     """What goes in the bar, as (label, value, dim) tuples.
 
@@ -1285,6 +1297,9 @@ def _bar_cells(state):
     # no longer arriving.
     res = _video_label(state.get("video_in")) if locked else ""
     if res:
+        # What mpv is actually decoding beats what anything announced.
+        decoded = _codec_name((state.get("video_in") or {}).get("codec"))
+        codec = decoded or codec
         cells.append(("VIDEO", ("%s %s" % (res, codec)) if codec else res,
                       False))
     elif codec:
