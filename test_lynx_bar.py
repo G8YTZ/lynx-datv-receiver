@@ -31,7 +31,7 @@ WANT_METHODS = ("_bar_hold_secs", "_bar_progress", "_bar_trigger_signature",
                 "toggle_lynx_bar", "apply_lynx_bar_command",
                 "_osd_hold_secs", "_osd_alpha", "show_osd", "hide_osd",
                 "toggle_osd", "update_osd", "apply_osd_command",
-                "_corner_boxes_apply", "_is_news")
+                "_corner_boxes_apply", "_is_news", "_raise_bar")
 
 
 class FakeClock:
@@ -778,19 +778,64 @@ class TimingTests(unittest.TestCase):
                                        places=2)
                 self.clock.advance(100)
 
-    def test_idle_raises_nothing(self):
-        self.state.update({"mode": "idle"})
+    def tick(self, secs):
+        """Time passing with the overlay polling, once a second."""
+        for _ in range(int(secs)):
+            self.clock.advance(1.0)
+            self.bar.update_lynx_bar()
+
+    def test_the_idle_screen_keeps_it_up(self):
+        """Justin, 1 Dec 2026: up on the idle screen whatever the
+        timeout, until a signal arrives."""
+        for st in ({"mode": "idle"}, {"mode": "rf", "locked": False},
+                   {"mode": "dvbt", "dvbt_locked": False}):
+            with self.subTest(st):
+                ns, cls, state, clock = load()
+                self.bar, self.clock = cls(), clock
+                state.update(dict(st, lynx_bar_secs=15))
+                self.bar.update_lynx_bar()
+                self.tick(600)
+                self.assertAlmostEqual(1.0, self.bar._bar_progress(), places=2)
+
+    def test_then_times_out_from_the_arrival(self):
+        self.state.update({"mode": "rf", "locked": False})
         self.bar.update_lynx_bar()
-        self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
+        self.tick(300)
+        self.lock()
+        self.assertGreater(self.bar._bar_progress(), 0.99,
+                           "it must not drop and slide in again")
+        self.tick(14)
+        self.assertGreater(self.bar._bar_progress(), 0.9)
+        self.tick(5)
         self.assertEqual(0.0, self.bar._bar_progress())
 
-    def test_losing_lock_does_not_raise_it(self):
-        """Signals drop all the time. The bar announces arrivals."""
-        self.lock()
-        self.clock.advance(100)
-        self.state["locked"] = False
+    def test_put_away_by_hand_it_stays_away(self):
+        self.state.update({"mode": "rf", "locked": False})
         self.bar.update_lynx_bar()
+        self.tick(5)
+        self.bar.hide_lynx_bar()
+        self.tick(60)
         self.assertEqual(0.0, self.bar._bar_progress())
+        self.lock()                     # but a station brings it back
+        self.clock.advance(self.cls.LYNX_BAR_SLIDE_SECS)
+        self.assertAlmostEqual(1.0, self.bar._bar_progress(), places=2)
+
+    def test_off_still_means_off_on_the_idle_screen(self):
+        self.state.update({"mode": "rf", "locked": False,
+                           "lynx_bar_secs": -1})
+        self.bar.update_lynx_bar()
+        self.tick(5)
+        self.assertEqual(0.0, self.bar._bar_progress())
+
+    def test_losing_lock_brings_it_up_searching(self):
+        """Lock lost is the idle screen, so the bar comes up for it -
+        and the station coming back does not make it drop and rise."""
+        self.lock()
+        self.tick(100)
+        self.assertEqual(0.0, self.bar._bar_progress())
+        self.state["locked"] = False
+        self.tick(5)
+        self.assertGreater(self.bar._bar_progress(), 0.99)
 
     def test_it_can_be_asked_for(self):
         self.bar.show_lynx_bar()

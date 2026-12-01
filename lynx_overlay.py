@@ -2160,7 +2160,7 @@ class LynxOverlay(Gtk.Window):
             # more recently than the settings page did.
             fall = 1.0 - max(0.0, min(1.0,
                                       (now - hide_at) / self.LYNX_BAR_SLIDE_SECS))
-        elif hold <= 0:
+        elif hold <= 0 or getattr(self, "_bar_waiting", False):
             fall = 1.0                      # kept up: never falls on its own
         else:
             falling = age - (self.LYNX_BAR_SLIDE_SECS + hold)
@@ -2219,10 +2219,32 @@ class LynxOverlay(Gtk.Window):
         sig = self._bar_trigger_signature()
         last = getattr(self, "_bar_last_sig", None)
         self._bar_last_sig = sig
+        hold = self._bar_hold_secs()
+        news = self._is_news(last, sig)
+        if news:
+            self._bar_put_away = False
+        # Nothing received - the idle screen. Justin, 1 Dec 2026: the
+        # bar stays up there, whatever its timeout, until a signal
+        # arrives; the timeout then runs from the arrival.
+        self._bar_waiting = (sig is None or sig[1] is None) and hold >= 0
         # Off means off: a new station is noted but raises nothing.
-        if self._is_news(last, sig) and self._bar_hold_secs() >= 0:
-            self._bar_shown_at = time.monotonic()
-            self._bar_hide_at = None
+        if hold < 0:
+            return
+        if news or (self._bar_waiting
+                    and not getattr(self, "_bar_put_away", False)
+                    and getattr(self, "_bar_shown_at", None) is None):
+            self._raise_bar()
+
+    def _raise_bar(self):
+        """Up, with its timeout starting now. Already fully up, it stays
+        put rather than dropping to slide in again."""
+        now = time.monotonic()
+        if (getattr(self, "_bar_shown_at", None) is not None
+                and getattr(self, "_bar_hide_at", None) is None
+                and now - self._bar_shown_at >= self.LYNX_BAR_SLIDE_SECS):
+            now -= self.LYNX_BAR_SLIDE_SECS
+        self._bar_shown_at = now
+        self._bar_hide_at = None
 
     # ── The on-screen display: its own timeout ─────────────────
     #
@@ -2354,6 +2376,7 @@ class LynxOverlay(Gtk.Window):
 
     def show_lynx_bar(self):
         """Bring it up on demand: the button on the receiver page."""
+        self._bar_put_away = False
         self._bar_shown_at = time.monotonic()
         self._bar_hide_at = None
 
@@ -2361,6 +2384,9 @@ class LynxOverlay(Gtk.Window):
         """Send it away now, sliding rather than vanishing - the same
         motion in reverse, so it reads as being dismissed rather than
         as a glitch."""
+        # Put away by hand on the idle screen, it stays away until
+        # something new arrives rather than bouncing straight back.
+        self._bar_put_away = True
         if getattr(self, "_bar_shown_at", None) is not None:
             self._bar_hide_at = time.monotonic()
 
