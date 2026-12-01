@@ -48,7 +48,7 @@ import yaml
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -827,6 +827,12 @@ def current_rf_target_port():
         return HDHR_VIDEO_PORT
     if receiver_is_remote(active_receiver_id() or 0):
         return REMOTE_VIDEO_OUT_PORT
+    # Rx 2 chosen with its Watch button. Asked through the one
+    # derivation point so a freeze recovery lands on Rx 2's port,
+    # not Rx 1's - the exact bug this function exists to prevent.
+    if active_receiver_id() == 2 and not tri_watch_enabled \
+            and not diversity_enabled:
+        return picotuner_ts_port('b', cfg)
     if tri_watch_enabled and tri_watch_target_rcv == 2:
         return picotuner_ts_port('b', cfg)
     elif diversity_enabled:
@@ -3799,6 +3805,31 @@ def _start_osd_name_lookup(callsign):
                      name=f"osd-name-{callsign}").start()
 
 
+def qrz_grid(callsign):
+    """The station's own QRZ locator for the OSD, or "" if not known.
+
+    CACHE ONLY, for the same reason as qrz_first_name() below: this runs
+    while /api/status is being built. The grid arrives in the same cache
+    entry as the name, so it costs nothing extra and never asks QRZ
+    anything; qrz_first_name() is what warms the entry.
+
+    Exists because the Lynx Bar showed the station's name next to the
+    RECEIVER's locator, which read as the station's square and was only
+    right by coincidence when the station happened to be near by.
+    """
+    if not callsign or callsign in ("lost", "search", ""):
+        return ""
+    try:
+        cached = lynx_notifications._qrz_lookup_cache.get(
+            callsign.strip().upper())
+        if not isinstance(cached, (tuple, list)) or len(cached) != 2:
+            return ""
+        grid = lynx_notifications._as_details(cached[0])[1]
+        return grid.strip().upper() if isinstance(grid, str) else ""
+    except Exception:
+        return ""
+
+
 def qrz_first_name(callsign):
     """The operator's first name for the OSD, or "" if not known.
 
@@ -4861,6 +4892,7 @@ def _hdhr_block(d):
         # The name from QRZ when it is cached, so a DVB-T2 or ATSC 3.0
         # station reads "Justin - G8YTZ" like any other contact.
         "callsign_name": qrz_first_name(d.get("callsign", "")),
+        "callsign_locator": qrz_grid(d.get("callsign", "")),
     }
 
 
@@ -5473,6 +5505,11 @@ MAX_REMOTE_RECEIVERS = 5
 # chosen rather than one the receiver arrived at by itself.
 # None means a local tuner, and which local tuner is then a
 # question tri_watch and diversity already answer.
+#
+# 2 is the one local value it can hold: Rx 2 chosen with its Watch
+# button outside diversity and Tri-Watch. Rx 1 is never stored,
+# because None already means Rx 1 there. Anything reading this must
+# not assume a non-None value is a Remote - use receiver_is_remote().
 #
 # Real state, deliberately. This was originally inferred from
 # current_stream_url still holding the relay's port, which is
@@ -6466,6 +6503,16 @@ class TriWatchSourcesUpdate(BaseModel):
     rx2: TriWatchRfSourceUpdate
     stream: TriWatchStreamSourceUpdate
 
+class LynxBarConfigUpdate(BaseModel):
+    """How long the Lynx Bar stays up after a new transmission.
+
+    0 means permanently, which is a fair choice for somebody watching a
+    repeater's input rather than a programme: the bar is then a
+    standing readout instead of a notification.
+    """
+    hold_secs: int = 15
+
+
 class PathfinderConfigUpdate(BaseModel):
     """Only the three settings worth changing from the UI. The span and
     distance limits stay in config.yaml deliberately - they are tuned
@@ -6532,6 +6579,7 @@ class ConfigUpdateRequest(BaseModel):
     display: Optional[DisplayConfigUpdate] = None
     tri_watch: Optional[TriWatchSourcesUpdate] = None
     pathfinder: Optional[PathfinderConfigUpdate] = None
+    lynx_bar: Optional[LynxBarConfigUpdate] = None
     gnss: Optional[GnssConfigUpdate] = None
     squeak: Optional[SqueakConfigUpdate] = None
     remote_source: Optional[RemoteSourceConfigUpdate] = None
@@ -7635,6 +7683,28 @@ def _start_squeak():
 
 
 
+def _pathfinder_site_for(st):
+    """Where the signal was actually received, as {locator, name}.
+
+    A Remote Rx carries its own locator and name, learned from its SITE
+    heartbeat rather than configured at this end, so the presence of a
+    locator in the source state is what identifies one. Everything else
+    - both local tuners, DVB-T2, a tri-watch RF source - is here, so it
+    takes the configured site.
+
+    This is the whole point of the change: Pathfinder used to plot from
+    home whatever heard the signal, which on a Remote Rx contact drew a
+    path the signal never travelled and a distance that was simply
+    wrong.
+    """
+    loc = str((st or {}).get('locator') or '')
+    if loc:
+        return {'locator': loc, 'name': str((st or {}).get('name') or '')}
+    site = config.get('site', {}) or {}
+    return {'locator': str(site.get('locator') or ''),
+            'name': str(site.get('location') or '')}
+
+
 def _pathfinder_current_source():
     """Which tuner, if any, is currently supplying the displayed picture.
 
@@ -7669,6 +7739,11 @@ def _pathfinder_current_source():
     # A Slave: a receiver at another site, whose telemetry already
     # arrives in the same field names a local tuner uses, so nothing
     # here has to translate anything.
+    # Rx 2 chosen with its Watch button. Checked before the Remote
+    # branch below, which would read 2 as a Remote index of -9, find
+    # nothing, and fall through to describe Rx 1's station instead.
+    if displayed_receiver_id == 2:
+        return (bool(picotuner_state_b.get('locked')), 2, picotuner_state_b)
     if displayed_receiver_id is not None:
         try:
             _idx = displayed_receiver_id - REMOTE_RECEIVER_ID_BASE
@@ -7726,6 +7801,12 @@ def pathfinder_watcher():
                 if cs:
                     prev['callsign'] = cs
                     prev['rcv'] = rcv
+                    # Refreshed on every poll alongside rcv, so it is
+                    # the site of whichever source was carrying the
+                    # picture when the contact ended. The card is
+                    # armed after the lock has gone, by which time
+                    # asking again would find nothing to ask.
+                    prev['site'] = _pathfinder_site_for(st)
                 if not prev['receiving']:
                     # Something is on air again - cancel any card that
                     # is pending or currently showing, and drop the
@@ -7782,7 +7863,8 @@ def pathfinder_watcher():
                 prev['receiving'] = False
                 if prev['callsign']:
                     _pathfinder_arm(prev['callsign'], prev['rcv'],
-                                     dict(prev['telemetry']))
+                                     dict(prev['telemetry']),
+                                     site=prev.get('site'))
         except Exception as e:
             print(f"[map] watcher: {e}")
 
@@ -7928,7 +8010,7 @@ def _pathfinder_on_air_frequency(rcv, reported_mhz):
     return reported_mhz if on_air is None else f"{on_air:.3f}"
 
 
-def _pathfinder_arm(callsign, rcv, telemetry):
+def _pathfinder_arm(callsign, rcv, telemetry, site=None):
     """Looks the station up and arms the card if it has a usable
     locator. The QRZ lookup runs on its own thread - never inline, for
     the same reason tri_watch's name lookup doesn't: a slow or
@@ -7974,7 +8056,12 @@ def _pathfinder_arm(callsign, rcv, telemetry):
             if not grid:
                 print(f"[map] {callsign}: no locator on QRZ - no card")
                 return
-            home = config.get('site', {}).get('locator', '')
+            # From the RECEIVING site, not home. A remote 200km away
+            # would otherwise be measured against the wrong end, and a
+            # contact well inside max_distance_km of the Remote Rx
+            # could be thrown out for being too far from the study.
+            home = (site or {}).get('locator') \
+                or config.get('site', {}).get('locator', '')
             pos_h = lynx_map.locator_to_latlon(home)
             pos_s = lynx_map.locator_to_latlon(grid)
             via_qo100 = _pathfinder_via_qo100(rcv, telemetry)
@@ -8021,6 +8108,7 @@ def _pathfinder_arm(callsign, rcv, telemetry):
 
             pathfinder_tracker.station_unlocked(
                 callsign, grid, name=name, via_qo100=via_qo100,
+                heard_by=[site] if site and site.get('locator') else None,
                 **snapshot)
         except Exception as e:
             print(f"[map] lookup for {callsign} failed: {e}")
@@ -8930,6 +9018,8 @@ def _registry_active_id():
         _d = hdhr_active_device or hdhr_default_device_id()
         return f"dvbt:{_d}:0" if _d else None
     if current_mode == "rf":
+        if displayed_receiver_id == 2:
+            return "rf:b"
         if displayed_receiver_id is not None:
             try:
                 return f"slave:{displayed_receiver_id - REMOTE_RECEIVER_ID_BASE}"
@@ -9066,6 +9156,15 @@ def get_status():
             # Whether the overlay may draw the placeholder card (or the
             # SWITCHING caption) when Pathfinder has no map to show.
             "pathfinder_placeholder": bool((config.get('pathfinder') or {}).get('placeholder_card', True)),
+            # How long the Lynx Bar holds before sliding back down; 0
+            # keeps it up. Delivered here rather than read from the
+            # config by the overlay, which has no config of its own -
+            # the same route the pathfinder timings take.
+            "lynx_bar_secs": int((config.get('lynx_bar') or {}).get('hold_secs', 15)),
+            # The button on the receiver page. A copy, not the dict
+            # itself, so a press landing mid-serialisation cannot be
+            # seen half-applied.
+            "lynx_bar_cmd": dict(lynx_bar_cmd),
             "squeak": _squeak_status(),
             # Something to show, settled with the Video Switching card's
             # settle times: what it switches on, whether or not Companion
@@ -9082,6 +9181,7 @@ def get_status():
             "locked": picotuner_state["locked"],
             "callsign": picotuner_state["callsign"],
             "callsign_name": qrz_first_name(picotuner_state["callsign"]),
+            "callsign_locator": qrz_grid(picotuner_state["callsign"]),
             "frequency": picotuner_state["frequency"],
             "downlink_frequency": on_air_frequency(1),
             "lnb_lo_khz": get_converter(1)["lo_khz"],
@@ -9171,6 +9271,7 @@ def get_status():
                 # than the second — or never, which is what
                 # happened while nothing asked.
                 "callsign_name": qrz_first_name(st["callsign"]),
+                "callsign_locator": qrz_grid(st["callsign"]),
                 # Only the fields the Slave has actually sent. A
                 # Slave with no quality port simply has none of
                 # these, which reads differently from a Slave
@@ -9218,6 +9319,7 @@ def get_status():
                 "downlink_frequency": on_air_frequency(2),
                 "lnb_lo_khz": get_converter(2)["lo_khz"],
                 "callsign_name": qrz_first_name(picotuner_state_b["callsign"]),
+                "callsign_locator": qrz_grid(picotuner_state_b["callsign"]),
                 "frequency": picotuner_state_b["frequency"],
                 "mer": picotuner_state_b["mer"],
                 "margin": picotuner_state_b["margin"],
@@ -9410,6 +9512,12 @@ class PathfinderTestRequest(BaseModel):
     mer: str = "9.4"
     modcod: str = "QPSK 2/3"
     symbol_rate: str = "333"
+    # Which site or sites heard it, each {"locator": "...", "name":
+    # "..."}. Left out, the card plots from whichever source is
+    # currently selected, exactly as a real contact would. Given, it
+    # plots from these - which is the only way to see a two-leg
+    # diversity card without owning two receive sites.
+    heard_by: Optional[List[Dict[str, str]]] = None
 
 
 @app.get("/api/audio/monitors", tags=["Control"],
@@ -9498,11 +9606,29 @@ def pathfinder_test(req: PathfinderTestRequest):
     # installation: set the switch, POST a distant locator, watch the
     # card. Without that the globe could only ever be seen by someone
     # who already had the hardware working.
+    # No sites given: use whatever is actually on screen, so a test
+    # card lands where a real one would. That makes this endpoint a
+    # check of the Remote Rx plotting too, not only of the layout.
+    heard = req.heard_by
+    if not heard:
+        _recv, _rcv, _st = _pathfinder_current_source()
+        site = _pathfinder_site_for(_st)
+        heard = [site] if site.get('locator') else None
+    bad = [h.get('locator') for h in (heard or [])
+           if lynx_map.locator_to_latlon(h.get('locator') or '') is None]
+    if bad:
+        raise HTTPException(status_code=400,
+                            detail="unusable receiving locator(s): "
+                                   + ", ".join(repr(b) for b in bad))
     pathfinder_tracker.station_unlocked(
         req.callsign, req.locator, name=req.name or None, mer=req.mer,
-        modcod=req.modcod, symbol_rate=req.symbol_rate,
+        modcod=req.modcod, symbol_rate=req.symbol_rate, heard_by=heard,
         via_qo100=bool(config.get('pathfinder', {}).get('qo100_test', False)))
-    home = config.get('site', {}).get('locator', '')
+    # Measured from the site that heard it, which is what the card now
+    # draws. Reporting the distance from home would disagree with the
+    # picture on the screen.
+    home = ((heard or [{}])[0].get('locator')
+            or config.get('site', {}).get('locator', ''))
     pos_h = lynx_map.locator_to_latlon(home)
     dist = lynx_map.haversine_km(*pos_h, *pos) if pos_h else None
     return {
@@ -9511,11 +9637,54 @@ def pathfinder_test(req: PathfinderTestRequest):
         "locator": req.locator,
         "distance_km": round(dist, 1) if dist is not None else None,
         "home_locator": home,
+        "heard_by": heard,
         "appears_in_secs": pathfinder_tracker.delay_secs,
         "visible_for_secs": pathfinder_tracker.duration_secs,
         "note": None if home else
                 "site.locator is not set in the config - no card can be drawn",
     }
+
+
+# A Lynx Bar button press, left here for the overlay to collect.
+#
+# The overlay is a separate process with no server of its own, so a
+# press travels the only way anything reaches it: in the /api/status
+# payload. It is a TOKEN rather than a flag because the web app has no
+# way of knowing whether the overlay collected one - with a flag, the
+# server would have to guess when to clear it, and would either lose a
+# press or replay it. A number the overlay compares against the last
+# one it saw cannot do either.
+lynx_bar_cmd = {"token": 0, "action": "toggle"}
+
+
+class LynxBarCommand(BaseModel):
+    action: str = "toggle"
+
+
+@app.post("/api/lynx-bar", tags=["Status"],
+          summary="Show, hide or toggle the Lynx Bar",
+          description="Asks the on-screen overlay to bring the Lynx Bar up "
+                      "or send it away. 'toggle' is what the button on the "
+                      "receiver page sends; 'show' and 'hide' are there for "
+                      "anything driving the receiver from outside, such as a "
+                      "Companion button.\n\n"
+                      "The press is handed to the overlay on its next status "
+                      "poll, so it lands within a fraction of a second. A "
+                      "bar brought up this way still auto-hides on the "
+                      "configured hold; one sent away this way goes now, "
+                      "whatever the hold says - the person pressing the "
+                      "button has spoken more recently than the settings "
+                      "page did. Returns ok even when no overlay is "
+                      "running: the web app cannot see it, and has nothing "
+                      "to report about it.")
+def lynx_bar_press(req: Optional[LynxBarCommand] = None):
+    action = ((req.action if req else None) or "toggle").strip().lower()
+    if action not in ("toggle", "show", "hide"):
+        raise HTTPException(status_code=400,
+                            detail="action must be toggle, show or hide")
+    lynx_bar_cmd["action"] = action
+    lynx_bar_cmd["token"] += 1
+    return {"ok": True, "action": action, "token": lynx_bar_cmd["token"]}
 
 
 class QrzTestRequest(BaseModel):
@@ -10290,6 +10459,29 @@ def config_page():
                         </div>
                         <button class="btn btn-save" onclick="savePathfinder()">Save Pathfinder settings</button>
                         <span id="pf-status" class="save-status ms-2"></span>
+                        <hr class="my-3">
+                        <div class="fw-semibold small mb-1">Lynx Bar</div>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="lb-hold">Auto-hide</label>
+                                <select class="form-select form-select-sm" id="lb-hold"
+                                        onchange="saveLynxBar('lb-status')">
+                                    <option value="8">After 8 seconds</option>
+                                    <option value="15">After 15 seconds</option>
+                                    <option value="30">After 30 seconds</option>
+                                    <option value="60">After 60 seconds</option>
+                                    <option value="0">Keep it up</option>
+                                </select>
+                                <span id="lb-status" class="save-status ms-2"></span>
+                            </div>
+                        </div>
+                        <p class="text-muted small mb-2">
+                            The bar pops up from the bottom of the screen when a new
+                            transmission starts, then slides away again. It stands in for the
+                            callsign and frequency text while it is up; the PPM meter and the
+                            magic eye are untouched, and it is sized to sit between them.
+                            Saved as soon as you change it.
+                        </p>
                         <hr class="my-3">
                         <div class="fw-semibold small mb-1">Switch placeholder card</div>
                         <div class="form-check form-switch mb-2">
@@ -11163,6 +11355,10 @@ async function loadCurrentConfig() {
         document.getElementById('pf-delay').value = pf.delay_secs ?? 2;
         document.getElementById('pf-duration').value = pf.duration_secs ?? 30;
         document.getElementById('pf-placeholder').checked = pf.placeholder_card !== false;
+        // ?? not ||, so a stored 0 ("keep it up") survives being read
+        // back: 0 is falsy and || would quietly turn it into 15.
+        document.getElementById('lb-hold').value =
+            String((cfg.lynx_bar || {}).hold_secs ?? 15);
         updatePathfinderWarning();
         // Which placeholder card is in place isn't part of the config
         // (it's a file, not a setting), so it's fetched separately.
@@ -11770,6 +11966,30 @@ async function savePathfinder(statusId) {
         statusEl.textContent = 'Saved - restart required.';
         statusEl.className = 'save-status text-success';
         updatePathfinderWarning();
+    } catch (e) {
+        statusEl.textContent = 'Save failed - see console.';
+        statusEl.className = 'save-status text-danger';
+        console.error(e);
+    }
+}
+
+async function saveLynxBar(statusId) {
+    const statusEl = document.getElementById(statusId || 'lb-status');
+    statusEl.textContent = 'Saving...';
+    statusEl.className = 'save-status text-muted';
+    try {
+        const body = { lynx_bar: {
+            hold_secs: parseInt(document.getElementById('lb-hold').value, 10)
+        }};
+        const r = await fetch('/api/config', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+        });
+        if (!r.ok) throw new Error(await r.text());
+        // No restart needed, unlike the Pathfinder settings: the overlay
+        // reads this from /api/status on its next poll, so the change
+        // takes effect on the next transmission.
+        statusEl.textContent = 'Saved.';
+        statusEl.className = 'save-status text-success';
     } catch (e) {
         statusEl.textContent = 'Save failed - see console.';
         statusEl.className = 'save-status text-danger';
@@ -12875,7 +13095,13 @@ def _tune_impl(req: TuneRequest):
     global rf_tuned_at
     rf_tuned_at = time.time()
     current_mode = "rf"
-    displayed_receiver_id = None
+    # Tuning clears a Remote, and tuning Rx 1 returns the picture to
+    # Rx 1 - you tuned it, so you want to see it. But retuning Rx 2
+    # while watching Rx 2 must not snatch the picture back to Rx 1.
+    displayed_receiver_id = 2 if (
+        displayed_receiver_id == 2
+        and int(getattr(req, 'rcv', 1) or 1) == 2
+        and not diversity_enabled) else None
     if req.lnb_lo_khz:
         current_preset = f"{req.freq/1000:.3f} MHz (LNB LO {req.lnb_lo_khz/1000:.3f} MHz) / {req.sr} kS/s"
     else:
@@ -14025,6 +14251,61 @@ def select_remote_source(index: int):
     return result
 
 
+@app.post("/api/receiver/{rid}/watch", tags=["RF Reception"],
+          summary="Put a local receiver on screen",
+          description="The local-tuner twin of a Remote Rx's Watch button. "
+                      "Switches the picture without retuning anything: the "
+                      "tuner keeps doing exactly what it was doing, and mpv "
+                      "is pointed at it once its lock is confirmed.\n\n"
+                      "In diversity, Rx 1 and Rx 2 are one receiver as far "
+                      "as the picture goes, so either id brings back the "
+                      "combined pair. Refused under Tri-Watch, which chooses "
+                      "what is on screen itself, and outside RF mode, where "
+                      "returning to a tuner means tuning it.")
+def watch_local_receiver(rid: int):
+    global displayed_receiver_id, mpv_running_for_rf, rf_tuned_at
+    if rid not in (1, 2):
+        raise HTTPException(status_code=404,
+                            detail="Local receivers are 1 and 2; a Remote Rx "
+                                   "uses /api/remote/{index}/select")
+    if tri_watch_enabled:
+        raise HTTPException(status_code=409,
+                            detail="Tri-Watch is choosing what is on screen")
+    if current_mode != "rf":
+        raise HTTPException(status_code=409,
+                            detail="Not in RF mode - tune or choose a preset "
+                                   "to return to a receiver")
+    if rid == 2 and not diversity_enabled \
+            and not picotuner_state_b.get("locked"):
+        # Outside diversity and Tri-Watch nothing tunes Rx 2, so
+        # watching it would be a cover with nothing behind it.
+        raise HTTPException(status_code=409,
+                            detail="Rx 2 is not locked on anything")
+    target = 2 if (rid == 2 and not diversity_enabled) else None
+    if not tune_lock.acquire(timeout=5):
+        raise HTTPException(status_code=503,
+                            detail="Busy with a tune - try again")
+    try:
+        if displayed_receiver_id == target and mpv_running_for_rf:
+            return {"ok": True, "receiver": rid, "changed": False}
+        # The same hand-off a tune does, without the tune: raise the
+        # cover, drop the old picture, and let rf_mpv_lifecycle_monitor
+        # start mpv on the new receiver once its lock is confirmed. It
+        # asks active_receiver() and current_rf_target_port(), which
+        # both follow displayed_receiver_id, so nothing here has to
+        # choose a port. rf_tuned_at makes it ignore the first 1.5 s,
+        # so it cannot start mpv on the OLD receiver's lock state.
+        start_transition_cover()
+        displayed_receiver_id = target
+        rf_tuned_at = time.time()
+        kill_mpv()
+        mpv_running_for_rf = False
+    finally:
+        tune_lock.release()
+    return {"ok": True, "receiver": rid, "changed": True,
+            "on_screen": active_receiver_id()}
+
+
 @app.post("/api/streams/refresh", tags=["Streaming"],
           summary="Force refresh of BATC live stream list",
           description="Fetches a fresh copy from the BATC API immediately. "
@@ -14900,6 +15181,9 @@ def update_config(req: ConfigUpdateRequest):
         if req.pathfinder is not None:
             on_disk.setdefault('pathfinder', {}).update(req.pathfinder.model_dump())
 
+        if req.lynx_bar is not None:
+            on_disk.setdefault('lynx_bar', {}).update(req.lynx_bar.model_dump())
+
         # tri_watch: rebuilds just the `sources` list and top-level
         # `enabled` flag from whichever of Rx1/Rx2/stream are actually
         # enabled in the submitted form - every other tri_watch field
@@ -15115,6 +15399,15 @@ def web_ui():
                    class="btn btn-sm btn-outline-light disabled"
                    aria-disabled="true"
                    title="QuickLynx is switched off. It shows the QO-100 wideband spectrum and lets you click a signal to tune this receiver to it. Turn it on in Config to use it.">&#x1F4E1; QuickLynx</a>
+                <!-- Last in the row on purpose: the four before it go
+                     somewhere, this one acts on the television. Momentary,
+                     not a drawn toggle - the web app cannot see whether the
+                     bar is up (the overlay owns that, and auto-hides on its
+                     own), and a button drawn as pressed after the bar had
+                     slid away would be worse than no indication at all. -->
+                <button type="button" class="btn btn-sm btn-outline-light"
+                        id="lynxbar-btn" onclick="onLynxBarClick()"
+                        title="Show or hide the Lynx Bar on the screen. It slides up from the bottom with frequency, symbol rate, mode, codec, MER and margin, then hides itself again - how long it stays up is set in Config.">&#x2139;&#xFE0F; Lynx Bar</button>
             </div>
             <small class="text-muted" id="site-name"></small>
             <!-- Diversity: replaces the site-name line above with a highlighted stats box while diversity mode is active -->
@@ -15207,7 +15500,7 @@ def web_ui():
         <!-- RF Tuning -->
         <div class="col-md-4">
             <div class="card">
-                <div class="card-header">&#x1F4FB; RF Reception (Picotuner)</div>
+                <div class="card-header" id="rf-reception-header">&#x1F4FB; RF Reception (Picotuner)</div>
                 <div class="card-body">
                     <!-- Presets -->
                     <h6 class="text-muted">Presets</h6>
@@ -15694,9 +15987,18 @@ function setPanelState(headerId, bodyId, label, state, extra) {
         // "extra" is anything that must stay reachable while the body
         // is hidden - the Remote Rx Update button, at the time of
         // writing. Floated like the badge, so it lands beside it.
-        h.innerHTML = label +
+        const drawn = label +
             '<span class="badge ' + cls + '" style="float:right; font-size:0.75em;">' +
             text + '</span>' + (extra || '');
+        // Only when it changed. Rewriting the header on every poll
+        // replaces any button in it, and a button replaced between
+        // press and release swallows the click - Watch and Update
+        // alike. Compared against what was last WRITTEN, because the
+        // browser normalises innerHTML and it would never match.
+        if (h.dataset.drawn !== drawn) {
+            h.innerHTML = drawn;
+            h.dataset.drawn = drawn;
+        }
         // Click the header to open a panel that is not locked, or shut
         // one that is. Bound once: innerHTML above replaces the
         // header's CONTENTS on every poll, but not the header itself,
@@ -15963,9 +16265,26 @@ async function updateStatus() {
         // from another repeater under a heading claiming it was this
         // receiver's own tuner. The stream has its own panel further
         // down; it was simply gated to Tri-Watch until now.
+        // The same button on the Picotuner's own card, which is the
+        // twin of the Remote Receivers card and so where a Watch button
+        // is looked for first. Rx 1, or the pair in diversity.
+        const rfHdr = document.getElementById('rf-reception-header');
+        if (rfHdr) {
+            const html = '&#x1F4FB; RF Reception (Picotuner)'
+                       + (pt.online ? localWatchHtml(1, s) : '');
+            // Only when it changed, so a click is never lost to a redraw.
+            // Compared against what was last WRITTEN, not innerHTML: the
+            // browser normalises innerHTML (entities become characters),
+            // so that comparison never matches and redraws every poll.
+            if (rfHdr.dataset.drawn !== html) {
+                rfHdr.innerHTML = html;
+                rfHdr.dataset.drawn = html;
+            }
+        }
         setPanelState('status-panel-header', 'status-panel',
                       '&#x1F4E1; Tuner Rx 1',
-                      !pt.online ? 'offline' : (locked ? 'locked' : 'idle'));
+                      !pt.online ? 'offline' : (locked ? 'locked' : 'idle'),
+                      pt.online ? localWatchHtml(1, s) : '');
 
         if (!pt.online) {
             panel.innerHTML = '<div class="text-danger small text-center mt-2">Picotuner offline</div>';
@@ -16052,7 +16371,8 @@ async function updateStatus() {
             // input is actually working.
             setPanelState('status-panel-b-header', 'status-panel-b',
                           '&#x1F4E1; Tuner Rx 2',
-                          (b.online && b.locked) ? 'locked' : (b.online ? 'idle' : 'offline'));
+                          (b.online && b.locked) ? 'locked' : (b.online ? 'idle' : 'offline'),
+                          b.online ? localWatchHtml(2, s) : '');
             // Live combining stats - the combiner's own rolling window,
             // not a cumulative-since-start figure. Diversity-only,
             // deliberately not shown for tri_watch - there's no
@@ -16082,9 +16402,14 @@ async function updateStatus() {
             // it is simply not tuned to anything outside diversity or
             // Tri-Watch. Red is reserved for genuinely unreachable, which
             // for Rx 2 means the Picotuner itself being off.
+            // Locked is still possible here: something can tune rcv 2
+            // through the API, and its Watch button exists for exactly
+            // that case. Reported as it is rather than assumed idle.
+            const bPlain = div.tuner_b || {};
             setPanelState('status-panel-b-header', 'status-panel-b',
                           '&#x1F4E1; Tuner Rx 2',
-                          pt.online ? 'idle' : 'offline');
+                          !pt.online ? 'offline' : (bPlain.locked ? 'locked' : 'idle'),
+                          pt.online ? localWatchHtml(2, s) : '');
         }
 
         // tri_watch: the stream's own info, shown independently of Rx1's
@@ -16227,7 +16552,11 @@ async function updateStatus() {
                   + (moveTo ? 'Move to ' + moveTo : 'Update') + '</button>'
                 : '';
             const st = !rem.online ? 'offline' : (rem.locked ? 'locked' : 'idle');
-            setPanelState(id + '-header', id + '-status', label, st, hdrBtn);
+            // Watch sits beside Update: every receiver panel, local or
+            // Remote, now says in its own header whether it is the one
+            // on screen and offers to put it there.
+            setPanelState(id + '-header', id + '-status', label, st,
+                          hdrBtn + remoteWatchHtml(rem, s));
             // A Knucker is a DVB-T/T2 receiver and measures different
             // things, so it gets the HDHomeRun's row set rather than the
             // Minitiouner's: the same rows, labels and units as the
@@ -16605,6 +16934,71 @@ async function loadSlaves() {
         if (el.innerHTML !== html) el.innerHTML = html;
     } catch (e) {
         el.innerHTML = '<div class="text-danger small p-3">Remote Rx list unavailable</div>';
+    }
+}
+
+// The local twin of a Remote Rx's Watch button, sitting in the
+// panel header where the Remote panels keep their Update button. The
+// badge for the receiver on screen is real state - the server owns
+// it - unlike the Lynx Bar's toggle, which has to stay momentary.
+//
+// Diversity makes Rx 1 and Rx 2 one picture, so both panels show the
+// same pair button and the same On screen badge. Tri-Watch is choosing
+// for itself, so it gets the badge but no button.
+function localWatchHtml(rid, s) {
+    const L_ = s.lynx || {};
+    const onAir = L_.active_receiver ?? s.active_receiver;
+    const pair = !!(s.diversity || {}).enabled;
+    const triWatch = !!(s.tri_watch || {}).enabled;
+    const rf = (L_.mode || '') === 'rf';
+    const onScreen = rf && (pair ? onAir === 1 : onAir === rid);
+    const style = 'style="float:right; margin-right:8px; font-size:0.75em;"';
+    if (onScreen) {
+        return '<span class="badge bg-success" ' + style + '>&#x25B6; On screen</span>';
+    }
+    if (triWatch) return '';
+    const bLocked = !!((s.diversity || {}).tuner_b || {}).locked;
+    const why = !rf ? 'Not in RF mode - tune or choose a preset to return to a receiver'
+              : (rid === 2 && !pair && !bLocked ? 'Rx 2 is not tuned to anything' : '');
+    const label = pair ? '&#x25B6; Watch A+B' : '&#x25B6; Watch';
+    return why
+        ? '<button class="btn btn-sm btn-outline-secondary py-0 px-2" ' + style
+          + ' disabled title="' + why + '">' + label + '</button>'
+        : '<button class="btn btn-sm btn-outline-success py-0 px-2" ' + style
+          // stopPropagation: a click on the button must not also open
+          // or shut the panel it sits on.
+          + ' onclick="event.stopPropagation(); watchLocal(' + rid + ')">'
+          + label + '</button>';
+}
+
+// The same button for a Remote Rx panel. Same rules as the Remote
+// Receivers list it mirrors: only a unit actually sending video can be
+// chosen, since choosing one that is not would just black the screen,
+// so the greyed button says why instead.
+function remoteWatchHtml(rem, s) {
+    const L_ = s.lynx || {};
+    const onAir = L_.active_receiver ?? s.active_receiver;
+    const style = 'style="float:right; margin-right:8px; font-size:0.75em;"';
+    if ((L_.mode || '') === 'rf' && onAir === 11 + rem.index) {
+        return '<span class="badge bg-success" ' + style + '>&#x25B6; On screen</span>';
+    }
+    const live = rem.video && rem.video.live;
+    const why = !rem.enabled ? 'Switched off in Config'
+              : (!rem.online ? 'Not heard from'
+                 : (live ? '' : 'No video arriving yet'));
+    return why
+        ? '<button class="btn btn-sm btn-outline-secondary py-0 px-2" ' + style
+          + ' disabled title="' + why + '">&#x25B6; Watch</button>'
+        : '<button class="btn btn-sm btn-outline-success py-0 px-2" ' + style
+          + ' onclick="event.stopPropagation(); playSlave(' + rem.index + ')">'
+          + '&#x25B6; Watch</button>';
+}
+
+async function watchLocal(rid) {
+    try {
+        await api('POST', '/api/receiver/' + rid + '/watch');
+    } catch (e) {
+        alert('Could not put that receiver on screen: ' + e);
     }
 }
 
@@ -17123,6 +17517,39 @@ async function stopApp() {
 // The network output card called showToast() from the start, but it
 // was never defined, so its messages were lost to the console. Now
 // shared by that card and the Screen output card.
+// -- Lynx Bar button --------------------------------------
+// The press goes to the receiver, which leaves it for the overlay to
+// collect on its next status poll - so there is a fraction of a
+// second between the click and the bar moving. The button is held
+// disabled across that gap: without it, an impatient second click
+// sends a second toggle and puts the bar straight back down.
+let lynxBarBusy = false;
+async function onLynxBarClick() {
+    if (lynxBarBusy) return;
+    lynxBarBusy = true;
+    const btn = document.getElementById('lynxbar-btn');
+    if (btn) btn.classList.add('disabled');
+    const free = () => {
+        lynxBarBusy = false;
+        if (btn) btn.classList.remove('disabled');
+    };
+    try {
+        const r = await fetch('/api/lynx-bar', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({action: 'toggle'})
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        showToast('Lynx Bar toggled on the screen');
+        // Long enough for the slide to finish, so the button is not
+        // offering to reverse something still in motion.
+        setTimeout(free, 700);
+    } catch (e) {
+        showToast('Could not reach the receiver: ' + e.message, true);
+        free();     // nothing is moving, so no reason to make them wait
+    }
+}
+
 function showToast(text, isError) {
     let box = document.getElementById('lynx-toast');
     if (!box) {

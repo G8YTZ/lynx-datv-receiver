@@ -368,6 +368,11 @@ state = {
     "portable_locator": "",
     # The Remote Rx's locator while one is on screen; "" otherwise.
     "remote_locator": "",
+    # The station's own QRZ square, and the receiver the picture came
+    # from. Both on the Lynx Bar's callsign chip.
+    "callsign_locator": "",
+    "rx_name": "",
+    "rx_locator": "",
     "tri_watch_notification": None,   # the current "someone else wants in" message text, or None
     "pathfinder": None,              # end-of-contact card dict, or None if none is due
     # How long the switch cover waits before drawing anything - the same
@@ -376,6 +381,12 @@ state = {
     # the API doesn't provide it (an older lynx_app.py).
     "pathfinder_delay_secs": 2.0,
     "pathfinder_placeholder": True,
+    # Lynx Bar: how long it holds before sliding back down (0 keeps it
+    # up), and the receiver page's button. Both arrive from
+    # /api/status - declared here so the first draw, which happens
+    # before the first poll returns, has something sane to read.
+    "lynx_bar_secs": 15,
+    "lynx_bar_cmd": None,
     # The other half of the configured Pathfinder window - see
     # _cover_max_secs(). Defaults to 30 if the API doesn't provide it
     # (an older lynx_app.py).
@@ -817,7 +828,13 @@ def poll_status():
             # isn't locked but B is. tri_watch and diversity are
             # mutually exclusive modes, so these two conditions never
             # genuinely compete in practice.
-            use_b = tri_watch_use_b or (diversity_enabled and not a_locked and b_locked)
+            # Or Rx 2 put on screen with its Watch button, which the
+            # backend reports as active_receiver 2. Without this the
+            # OSD and the Lynx Bar would describe Rx 1 over Rx 2's
+            # picture.
+            watched_b = (data.get('lynx', {}) or {}).get('active_receiver') == 2
+            use_b = (tri_watch_use_b or watched_b
+                     or (diversity_enabled and not a_locked and b_locked))
             source = tuner_b if use_b else pt
             state["locked_via"] = "b" if use_b else "a"
             state["tuner_b_pct_nul"] = tuner_b.get("pct_nul", "")
@@ -845,6 +862,7 @@ def poll_status():
             # fallback and plain single-receiver operation all populate
             # `source` the same way.
             state["callsign_name"] = source.get('callsign_name', '')
+            state["callsign_locator"] = source.get('callsign_locator', '')
             state["frequency"] = source.get('frequency', '')
             # The real on-air frequency where a converter is in use -
             # what the station is actually transmitting on, rather than
@@ -921,6 +939,16 @@ def poll_status():
             state["audio_device"] = lynx.get('audio_device', 'hdmi')
             state["audio_device_resolved"] = lynx.get('audio_device_resolved', '')
             state["site_location"] = lynx.get('site_location', '')
+            # The receiver the picture is coming from. This site unless
+            # a Remote Rx is on screen, in which case the branch below
+            # replaces both - reset here every poll so a Remote's name
+            # cannot outlive switching back to a local tuner.
+            state["rx_name"] = state["site_location"]
+            # Portable operation moves the receiver, so the portable
+            # square is where the signal was actually heard. The old
+            # corner said "PORTABLE: <square>"; this keeps that.
+            state["rx_locator"] = (state["portable_locator"]
+                                   or state["site_locator"])
             # End-of-contact map. As with the tri_watch bubble, the
             # backend has already decided whether a card is due - this
             # side only ever checks presence.
@@ -928,6 +956,13 @@ def poll_status():
             state["pathfinder_delay_secs"] = lynx.get('pathfinder_delay_secs', 2.0)
             state["pathfinder_duration_secs"] = lynx.get('pathfinder_duration_secs', 30.0)
             state["pathfinder_placeholder"] = lynx.get('pathfinder_placeholder', True)
+            # Lynx Bar. The overlay has no config of its own, so both
+            # the auto-hide setting and a button press from the
+            # receiver page arrive here, the same way the pathfinder
+            # timings do. Defaults cover an older lynx_app.py that
+            # sends neither.
+            state["lynx_bar_secs"] = lynx.get('lynx_bar_secs', 15)
+            state["lynx_bar_cmd"] = lynx.get('lynx_bar_cmd')
             state["squeak"] = lynx.get('squeak')
             # tri_watch's "someone else wants in" notification - the
             # backend already handles its own expiry (get_notification()
@@ -976,6 +1011,9 @@ def poll_status():
             state["mpv_running_for_rf"] = True
             state["callsign"] = rem.get('callsign', '')
             state["callsign_name"] = rem.get('callsign_name', '')
+            state["callsign_locator"] = rem.get('callsign_locator', '')
+            state["rx_name"] = rem.get('name') or ""
+            state["rx_locator"] = rem.get('locator') or ""
             state["frequency"] = rem.get('frequency', '')
             # A Slave reports what it is tuned to. Any converter
             # at its end is its business, and inventing a downlink
@@ -1056,6 +1094,367 @@ def poll_status():
             state["locked_via"] = "a"
 
         time.sleep(POLL_SECS)
+
+
+def _bar_cells(state):
+    """What goes in the bar, as (label, value, dim) tuples.
+
+    Built from state rather than inline in the drawing code, so the
+    layout code stays about layout and the preview harness can render
+    every variant without a running receiver.
+
+    Diversity keeps its split, as the corner OSD always has: two tuners
+    means two columns, not an average. An average of two tuners is a
+    number describing nothing. Each column carries that tuner's MER and
+    margin as a pair, again following the corner OSD - four separate
+    columns will not fit across the bar.
+    """
+    locked = bool(state.get("locked"))
+    cells = []
+    if state.get("mode") == "stream":
+        cells.append(("SOURCE", state.get("stream_name") or "stream", False))
+        if state.get("stream_protocol"):
+            cells.append(("LINK", str(state["stream_protocol"]).upper(), False))
+        rate = state.get("stream_bitrate_kbps")
+        if rate:
+            cells.append(("RATE", "%.2f Mb/s" % (float(rate) / 1000.0), False))
+    else:
+        freq = _on_air_mhz(state)
+        if freq:
+            cells.append(("FREQUENCY", freq, not locked))
+        sr = state.get("sr_ks")
+        if sr:
+            cells.append(("SYMBOL RATE",
+                          "%s %s" % (sr, state.get("sr_units") or "kS/s"),
+                          not locked))
+        if state.get("modcod"):
+            cells.append(("MODE", str(state["modcod"]), not locked))
+    codec = state.get("codec") or state.get("stream_video_codec")
+    if codec:
+        audio = state.get("audio_codec") or state.get("stream_audio_codec")
+        cells.append(("CODEC", "%s/%s" % (codec, audio) if audio else str(codec),
+                      not locked))
+
+    if state.get("diversity_enabled"):
+        # MER and margin together per tuner, which is how the corner
+        # OSD has always written a diversity pair ("A: MER/D 23.4/17.0
+        # dB"). Four separate columns would not fit, and dropping
+        # margin - which is what this did at first - loses the single
+        # most actionable number on the screen in the one mode where
+        # there are two of it.
+        #
+        # The units live in the label rather than on each value. That
+        # is not cosmetic: with " dB" on both numbers the row runs 11px
+        # past the end of the bar and the gap between columns hits its
+        # floor, so the whole row goes tight to buy nothing. In the
+        # label it costs no width at all.
+        for suffix, name in (("_a", "A   MER/D   dB"),
+                             ("_b", "B   MER/D   dB")):
+            mer = state.get("mer" + suffix)
+            mar = state.get("margin" + suffix)
+            up = bool(state.get("locked" + suffix))
+            # No spaces around the slash: that is how the corner OSD
+            # writes it, and at 29px each space costs 17px of column.
+            # With them, a broadcast symbol rate in diversity leaves
+            # under 2px of slack across the whole row.
+            if mer and mar:
+                value = "%.1f/%.1f" % (float(mer), float(mar))
+            elif mer:
+                value = "%.1f/\u2014" % float(mer)
+            else:
+                value = "\u2014"
+            cells.append((name, value, not up))
+    elif state.get("mer"):
+        cells.append(("MER", "%.1f dB" % float(state["mer"]), not locked))
+        if state.get("margin"):
+            cells.append(("MARGIN", "%.1f dB" % float(state["margin"]),
+                          not locked))
+    return cells
+
+
+CHIP_W, CHIP_H = 236, 100      # the callsign chip, bar and corner alike
+CORNER_MARGIN = 40              # from the screen edge; clear of overscan
+
+
+def _on_air_mhz(state):
+    """"438.021 MHz", or "" if unknown.
+
+    The on-air frequency where a converter is in use, the tuner's own
+    otherwise. The bar used to show the IF unconditionally, so a QO-100
+    or up-converter setup put the wrong number on the screen; the old
+    top-left corner already preferred the downlink and was right.
+    """
+    f = state.get("downlink_frequency") or state.get("frequency")
+    try:
+        return "%.3f MHz" % float(f) if f not in ("", None) else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def _fit_name_loc(cr, name, loc, size, room):
+    """"Name · LOCATOR", shortened to `room` by measurement. The NAME
+    gives way, never the locator: a square is the thing you point an
+    aerial at, and "Paddlesworth Remot..." with no locator after it is
+    a name with the useful half gone."""
+    name, loc = (name or "").strip(), (loc or "").strip()
+    cr.set_font_size(size)
+
+    def join(n):
+        return " \u00b7 ".join(b for b in (n, loc) if b)
+
+    text = join(name)
+    if cr.text_extents(text).width <= room:
+        return text
+    while name:
+        name = name[:-1].rstrip()
+        text = join(name + "\u2026" if name else "")
+        if cr.text_extents(text).width <= room:
+            return text
+    while text and cr.text_extents(text).width > room:
+        text = text[:-1]
+    return text
+
+
+def render_callsign_chip(cr, ov, state, cx0, cy0, panel=True):
+    """The navy callsign chip, CHIP_W x CHIP_H, top-left at (cx0, cy0).
+
+    ONE function for the bar and the corner box, so the two can never
+    drift apart - the corner box is meant to read as the bar's chip
+    having been lifted off it, and a copy would stop meaning that the
+    first time one of them was touched.
+
+        G8YTZ
+        Justin · JO01AJ      the station: QRZ name and its own square
+        Lenham · JO01KG      where it was heard, in Pathfinder amber
+    """
+    locked = bool(state.get("locked"))
+    call = (state.get("callsign") or state.get("hdhr_callsign")
+            or state.get("stream_name")
+            or ("SEARCHING" if not locked else "\u2014"))
+    # The navy panel belongs to the bar, where it marks the chip out
+    # from the columns beside it. A corner box IS the chip, so there it
+    # sits straight on the box's own tint - panel=False.
+    if panel:
+        cr.set_source_rgba(*ov.BAR_HEAD)
+        ov._rounded_rect_path(cr, cx0, cy0, CHIP_W, CHIP_H, 13)
+        cr.fill()
+    cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL,
+                        cairo.FONT_WEIGHT_BOLD)
+    mid = cx0 + CHIP_W / 2.0
+    ov.draw_text(cr, mid, cy0 + 36, call[:11], size=34, align="center",
+                 colour=ov.BAR_VALUE if locked else ov.BAR_DIM)
+    room = CHIP_W - 18
+    station = _fit_name_loc(cr, state.get("callsign_name"),
+                            state.get("callsign_locator"), 18, room)
+    if station:
+        ov.draw_text(cr, mid, cy0 + 64, station, size=18, align="center",
+                     colour=ov.BAR_LABEL)
+    rx = _fit_name_loc(cr, state.get("rx_name"), state.get("rx_locator"),
+                       15, room)
+    if rx:
+        ov.draw_text(cr, mid, cy0 + 89, rx, size=15, align="center",
+                     colour=ov.BAR_RX)
+
+
+def _lynx_box(cr, ov, x, y, w, h, radius=16):
+    """The backing every Lynx box shares - the bar and both corner
+    boxes - so they always agree: shadow, dark fill, edge.
+
+    The fill is see-through (BAR_FILL), so the shadow is drawn only
+    where it falls OUTSIDE the box. A whole shadow under a translucent
+    fill shows through it as a darker offset patch, and the box reads
+    as two-tone rather than as one pane of tinted glass.
+    """
+    # Both outlines into ONE path, then fill even-odd so only the strip
+    # between them is painted. The box outline is captured and appended
+    # rather than traced second, because _rounded_rect_path() starts
+    # with new_path(): tracing it twice in a row keeps only the second
+    # outline, and that filled the whole box with 45% black - on the
+    # television, though not in a preview that used its own copy of
+    # the helper.
+    ov._rounded_rect_path(cr, x, y, w, h, radius)
+    box = cr.copy_path()
+    ov._rounded_rect_path(cr, x + 3, y + 5, w, h, radius)
+    cr.append_path(box)
+    cr.save()
+    cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+    cr.set_source_rgba(0, 0, 0, 0.45)
+    cr.fill()
+    cr.restore()
+    cr.set_source_rgba(*ov.BAR_FILL)
+    ov._rounded_rect_path(cr, x, y, w, h, radius)
+    cr.fill()
+    cr.set_source_rgba(*ov.BAR_EDGE)
+    cr.set_line_width(1.5)
+    ov._rounded_rect_path(cr, x, y, w, h, radius)
+    cr.stroke()
+
+
+def _corner_numbers(state):
+    """What the right-hand corner box says: (frequency, lines, dim).
+
+    lines are (label, value, dim). One MER/D line for a single tuner;
+    one per antenna, A and B, in diversity - a dead antenna keeps its
+    line as a dimmed dash, because its absence is the information. A
+    Knucker Remote has no MER or margin, so it gets the DVB-T figures
+    the old corner showed for it instead.
+    """
+    locked = bool(state.get("locked"))
+
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    lines = []
+    if state.get("diversity_enabled"):
+        for sfx, label in (("_a", "A"), ("_b", "B")):
+            up = bool(state.get("locked" + sfx))
+            mer, mar = num(state.get("mer" + sfx)), num(state.get("margin" + sfx))
+            if up and mer is not None and mar is not None:
+                lines.append((label, "%.1f/%.1f dB" % (mer, mar), False))
+            elif up and mer is not None:
+                lines.append((label, "%.1f dB" % mer, False))
+            else:
+                lines.append((label, "\u2014", True))
+    else:
+        mer, mar = num(state.get("mer")), num(state.get("margin"))
+        if mer is not None and mar is not None:
+            lines.append(("MER/D", "%.1f/%.1f dB" % (mer, mar), not locked))
+        elif locked and state.get("dvbt_metrics"):
+            for label, key, fmt in (("SNR", "dvbt_snr", "%.1f dB"),
+                                    ("SNQ", "dvbt_snq", "%.0f%%")):
+                v = num(state.get(key))
+                if v is not None:
+                    lines.append((label, fmt % v, False))
+    return (_on_air_mhz(state) or "--", lines, not locked)
+
+
+def render_corner_boxes(cr, width, height, state, ov):
+    """The two top corners while the Lynx Bar is down: the bar's
+    callsign chip top left, and a compact box top right with the
+    frequency and MER/D, one line per antenna in diversity.
+
+    Outside the overlay class for the same reason render_lynx_bar is:
+    it can be rendered to a PNG and looked at before anyone walks next
+    door to a television.
+    """
+    cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL,
+                        cairo.FONT_WEIGHT_BOLD)
+    # No padding and no navy panel: the box is exactly the chip's area,
+    # so it takes no more of the picture than the text needs. The chip's
+    # own text already sits 9px in from its edges.
+    m = CORNER_MARGIN
+    box_w = CHIP_W
+
+    # Left: the chip's content, as it sits in the bar.
+    _lynx_box(cr, ov, m, m, CHIP_W, CHIP_H, radius=13)
+    render_callsign_chip(cr, ov, state, m, m, panel=False)
+
+    # Right: the same size as the left, so the two corners read as a
+    # matched pair. The content is centred in it: three lines use the
+    # chip's own three baselines, so frequency sits level with the
+    # callsign; fewer lines move down to the middle.
+    freq, lines, dim = _corner_numbers(state)
+    x = width - m - box_w
+    _lynx_box(cr, ov, x, m, CHIP_W, CHIP_H, radius=13)
+    cx0, cy0 = x, m
+    mid = cx0 + CHIP_W / 2.0
+    line_sz = 18
+    if len(lines) >= 2:
+        freq_y, line_ys = 36, (64, 89)
+    elif lines:
+        freq_y, line_ys = 44, (78,)
+    else:
+        freq_y, line_ys = 58, ()
+    ov.draw_text(cr, mid, cy0 + freq_y, freq, size=26, align="center",
+                 colour=ov.BAR_DIM if dim else ov.BAR_VALUE)
+    lines = lines[:len(line_ys)]
+    if not lines:
+        return
+    # One left edge for every line, set by the widest, so A and B read
+    # as a column even when one of them is only a dash.
+    cr.set_font_size(line_sz)
+    label_w = max(cr.text_extents(l + "  ").x_advance for l, _v, _d in lines)
+    value_w = max(cr.text_extents(v).width for _l, v, _d in lines)
+    x0 = mid - (label_w + value_w) / 2.0
+    for (label, value, ldim), ly in zip(lines, line_ys):
+        ov.draw_text(cr, x0, cy0 + ly, label, size=line_sz, colour=ov.BAR_LABEL)
+        ov.draw_text(cr, x0 + label_w, cy0 + ly, value, size=line_sz,
+                     colour=ov.BAR_DIM if (dim or ldim) else ov.BAR_VALUE)
+
+def render_lynx_bar(cr, width, height, state, progress, ov):
+    """Draw the Lynx Bar at `progress` (0 hidden, 1 fully up).
+
+    Outside the overlay class on purpose: it takes everything it needs
+    as arguments, so it can be rendered to a PNG off-screen and LOOKED
+    AT. A bar only ever seen on a television in another room, after a
+    deploy, is a bar designed by guesswork.
+    """
+    bar_w = max(420, width - 2 * ov.LYNX_BAR_SIDE_GAP)
+    bar_h = ov.LYNX_BAR_HEIGHT
+    x = (width - bar_w) / 2.0
+    # Below the bottom edge at 0, in place at 1. The Apple TV's pops up
+    # from off-screen rather than fading in on the spot, and the travel
+    # is what makes it read as arriving.
+    y_up = height - ov.LYNX_BAR_BOTTOM_GAP - bar_h
+    y = y_up + (1.0 - progress) * (bar_h + ov.LYNX_BAR_BOTTOM_GAP)
+
+    cr.push_group()
+
+    _lynx_box(cr, ov, x, y, bar_w, bar_h, ov.LYNX_BAR_RADIUS)
+
+    # The callsign in a navy chip at the left, echoing the panel
+    # headers on the web pages: the one element that makes this read as
+    # Lynx rather than as a generic infobar.
+    chip_w, chip_m = 236, 14
+    render_callsign_chip(cr, ov, state, x + chip_m, y + chip_m)
+
+    # The rest as label-over-value columns: the pairing the web panels
+    # use, turned on its side because a bar is wide and shallow.
+    cells = _bar_cells(state)
+    if cells:
+        first = x + chip_m + chip_w + 32
+        avail = (x + bar_w - 26) - first
+        # MEASURED, not evenly stepped. Even steps put every column the
+        # same distance apart regardless of how wide its contents are,
+        # so "438.021 MHz" ran straight into the symbol rate beside it
+        # while the right-hand end of the bar sat empty. Each column
+        # gets the width of its widest line, and the slack is shared
+        # out between them as equal gaps.
+        natural = []
+        for label, value, _dim in cells:
+            cr.set_font_size(15)
+            lw = cr.text_extents(label).width
+            cr.set_font_size(29)
+            vw = cr.text_extents(str(value)).width
+            natural.append(max(lw, vw))
+        total = sum(natural)
+        gaps = max(1, len(cells) - 1)
+        # A floor on the gap so columns never actually touch, even when
+        # the contents are too wide for the bar; they are allowed to run
+        # narrow rather than overlap, which at least stays readable.
+        # Capped as well as floored. Without a cap, a searching tuner
+        # with only two things to say put FREQUENCY against the left
+        # edge and SYMBOL RATE against the right, with a yard of
+        # nothing between them - which reads as a broken layout rather
+        # than a quiet moment. Capped, sparse states group tidily to
+        # the left and the bar simply has room to spare.
+        gap = min(96.0, max(26.0, (avail - total) / gaps)) \
+            if len(cells) > 1 else 0.0
+        cx = first
+        for (label, value, dim), w in zip(cells, natural):
+            ov.draw_text(cr, cx, y + 52, label, size=15, colour=ov.BAR_LABEL)
+            ov.draw_text(cr, cx, y + 92, str(value), size=29,
+                         colour=ov.BAR_DIM if dim else ov.BAR_VALUE)
+            cx += w + gap
+
+    cr.pop_group_to_source()
+    # Fades as it travels, so the first frames do not flash at full
+    # strength while still half off-screen.
+    cr.paint_with_alpha(0.25 + 0.75 * progress)
+
 
 
 class LynxOverlay(Gtk.Window):
@@ -1404,15 +1803,193 @@ class LynxOverlay(Gtk.Window):
                   "osd_hidden=%s" % _why + (f" cover_age={transition_age:.1f}s" if mpv_transitioning else ""),
                   flush=True)
 
+        # The Lynx Bar stands in for the TEXT zones while it is up, and
+        # only for those. The PPM meter and the magic eye are
+        # continuous instruments - watching them is the whole point -
+        # so they are never suppressed, and the bar is sized to span
+        # the gap between them rather than cover them.
+        self.apply_lynx_bar_command()
+        self.update_lynx_bar()
+        bar_up = False
         if not showing_map:
-            self.draw_top_right(cr, width, height)
-            self.draw_top_left(cr, width, height)
+            bar_up = self.draw_lynx_bar(cr, width, height)
+            if not bar_up:
+                if self._corner_boxes_apply():
+                    render_corner_boxes(cr, width, height, state, self)
+                else:
+                    self.draw_top_right(cr, width, height)
+                    self.draw_top_left(cr, width, height)
             self.draw_bottom_left(cr, width, height)
             self.draw_bottom_right(cr, width, height)
         # The tri_watch bubble is NOT suppressed - someone waiting to
         # get in matters more than finishing the card, and it is drawn
         # over the middle-right where the card has no text of its own.
         self.draw_waiting_bubble(cr, width, height)
+
+    # ── The Lynx Bar ────────────────────────────────────────────
+    #
+    # A bar along the bottom, after Enigma2's infobar and the Apple
+    # TV's: it pops up from below the bottom edge when a new
+    # transmission starts, holds for a configurable while, and slides
+    # back down.
+    #
+    # It takes the place of the TEXT zones, not of the meters. The PPM
+    # meter and the magic eye stay exactly where they are in the bottom
+    # corners, and the bar spans the gap between them. They are
+    # continuous instruments and watching them is the point; the text
+    # is reference information that has only ever been on screen
+    # permanently for want of anywhere better to put it.
+    #
+    # Drawn to the family look rather than invented: the deep navy and
+    # slate of the web panels, muted blue-grey labels over green
+    # monospace values, which is what every other Lynx surface does.
+
+    LYNX_BAR_SLIDE_SECS = 0.42      # the Apple TV's is quick; slower reads as sluggish
+    LYNX_BAR_HEIGHT = 128
+    LYNX_BAR_BOTTOM_GAP = 38        # clear of the screen edge when up
+    LYNX_BAR_SIDE_GAP = 208         # clear of the PPM meter and the magic eye
+    LYNX_BAR_RADIUS = 20
+
+    # The family palette, taken from the web panels.
+    # 50% opaque (was 93%): a tint rather than a panel, so the bar and
+    # the boxes sit over the picture instead of covering it. Readability
+    # comes from the text's own drop shadow, not from the fill. The navy
+    # callsign chip stays nearly solid - it carries the text that
+    # matters most, and it is what makes the family read as Lynx.
+    BAR_FILL = (0.047, 0.078, 0.145, 0.50)      # panel body navy
+    BAR_HEAD = (0.059, 0.204, 0.376, 0.96)      # #0f3460
+    BAR_EDGE = (0.227, 0.290, 0.388, 0.85)      # #3a4a63
+    BAR_LABEL = (0.659, 0.710, 0.780)           # #a8b5c7
+    BAR_VALUE = (0.0, 1.0, 0.25)                # the overlay's green
+    BAR_DIM = (0.45, 0.52, 0.60)                # a tuner with no lock
+    BAR_RX = (1.000, 0.647, 0.157)              # Pathfinder's receiving-site amber
+
+    def _bar_hold_secs(self):
+        """How long it stays up once risen. 0 means permanently, which
+        is a fair choice for somebody watching a repeater's input
+        rather than a programme."""
+        try:
+            return max(0.0, float(state.get("lynx_bar_secs", 15)))
+        except (TypeError, ValueError):
+            return 15.0
+
+    def _bar_progress(self):
+        """0 hidden, 1 fully up. Eased, so it does not arrive with a
+        jolt, which is what makes a slide look cheap."""
+        shown = getattr(self, "_bar_shown_at", None)
+        if shown is None:
+            return 0.0
+        now = time.monotonic()
+        age = now - shown
+        if age < 0:
+            return 0.0
+        rise = min(1.0, age / self.LYNX_BAR_SLIDE_SECS)
+        hide_at = getattr(self, "_bar_hide_at", None)
+        hold = self._bar_hold_secs()
+        if hide_at is not None:
+            # Sent away by hand. Beats the auto-hide, including "keep it
+            # up" - somebody pressing the button has said what they want
+            # more recently than the settings page did.
+            fall = 1.0 - max(0.0, min(1.0,
+                                      (now - hide_at) / self.LYNX_BAR_SLIDE_SECS))
+        elif hold <= 0:
+            fall = 1.0                      # kept up: never falls on its own
+        else:
+            falling = age - (self.LYNX_BAR_SLIDE_SECS + hold)
+            fall = 1.0 - max(0.0, min(1.0, falling / self.LYNX_BAR_SLIDE_SECS))
+        if fall <= 0.0:
+            self._bar_shown_at = None       # finished; stop drawing it
+            self._bar_hide_at = None
+            return 0.0
+        t = min(rise, fall)
+        return t * t * (3.0 - 2.0 * t)      # smoothstep
+
+    def _bar_trigger_signature(self):
+        """What counts as "a new transmission".
+
+        A lock arriving, or the callsign changing under an existing
+        lock. Deliberately NOT the frequency or the symbol rate: those
+        change while somebody tunes around, and a bar that popped up on
+        every twitch of the tuning control would be an irritation
+        rather than information.
+        """
+        if not state.get("locked"):
+            return None
+        return (state.get("callsign") or state.get("hdhr_callsign")
+                or state.get("stream_name") or "?")
+
+    def update_lynx_bar(self):
+        """Once per tick, before drawing. Raises the bar when a new
+        transmission appears."""
+        sig = self._bar_trigger_signature()
+        if sig != getattr(self, "_bar_last_sig", None):
+            self._bar_last_sig = sig
+            if sig is not None:
+                self._bar_shown_at = time.monotonic()
+
+    def _corner_boxes_apply(self):
+        """Whether the top corners are the Lynx boxes or the old text.
+
+        The boxes for an RF receiver - local, diversity or Remote -
+        which is what they were designed for. The old text everywhere
+        else, deliberately: DVB-T2, a stream, an offline Picotuner and
+        Tri-Watch's two-receiver searching state each have their own
+        layout there that the boxes were never designed to carry, and
+        replacing a working display with one that drops half of it
+        would be a step backwards.
+        """
+        return (state.get("mode") == "rf" and bool(state.get("online"))
+                and not state.get("tri_watch_show_searching_rx2"))
+
+    def show_lynx_bar(self):
+        """Bring it up on demand: the button on the receiver page."""
+        self._bar_shown_at = time.monotonic()
+        self._bar_hide_at = None
+
+    def hide_lynx_bar(self):
+        """Send it away now, sliding rather than vanishing - the same
+        motion in reverse, so it reads as being dismissed rather than
+        as a glitch."""
+        if getattr(self, "_bar_shown_at", None) is not None:
+            self._bar_hide_at = time.monotonic()
+
+    def toggle_lynx_bar(self):
+        """What the button does. Up and staying up means put it away;
+        anything else means bring it up."""
+        up = (self._bar_progress() > 0.001
+              and getattr(self, "_bar_hide_at", None) is None)
+        if up:
+            self.hide_lynx_bar()
+        else:
+            self.show_lynx_bar()
+
+    def apply_lynx_bar_command(self):
+        """The receiver page has no way to reach this process, so a
+        press is left in the status payload as a token and picked up on
+        the next poll. Acting on the TOKEN rather than on a flag means a
+        press is never missed and never repeated."""
+        cmd = state.get("lynx_bar_cmd") or {}
+        token = cmd.get("token")
+        if token is None or token == getattr(self, "_bar_cmd_token", None):
+            return
+        seen_before = hasattr(self, "_bar_cmd_token")
+        self._bar_cmd_token = token
+        # The first poll after the overlay starts carries whatever token
+        # the receiver already had. Acting on that would pop the bar up
+        # every time the overlay restarted, for a button nobody pressed.
+        if not seen_before:
+            return
+        {"show": self.show_lynx_bar, "hide": self.hide_lynx_bar}.get(
+            cmd.get("action"), self.toggle_lynx_bar)()
+
+    def draw_lynx_bar(self, cr, width, height):
+        """True if it drew, so the caller knows to suppress the text
+        zones it stands in for."""
+        p = self._bar_progress()
+        if p <= 0.001:
+            return False
+        render_lynx_bar(cr, width, height, state, p, self)
+        return True
 
     def draw_text(self, cr, x, y, text, size=30, align="left", colour=(0.0, 1.0, 0.25)):
         cr.set_font_size(size)
@@ -1543,7 +2120,9 @@ class LynxOverlay(Gtk.Window):
             return False
 
         key = (card.get('callsign'), card.get('locator'),
-               card.get('unlocked_at'), int(width), int(height))
+               card.get('unlocked_at'), int(width), int(height),
+               tuple(sorted((x or {}).get('locator', '')
+                            for x in (card.get('heard_by') or []))))
         if key != getattr(self, '_pf_surface_key', None):
             if getattr(self, '_pf_renderer', None) is None or \
                     self._pf_renderer.home_locator != home.upper():
@@ -1557,7 +2136,8 @@ class LynxOverlay(Gtk.Window):
                     symbol_rate=card.get('symbol_rate'),
                     frequency=card.get('frequency'),
                     site_name=state.get("site_location") or "",
-                    via_qo100=bool(card.get('via_qo100')))
+                    via_qo100=bool(card.get('via_qo100')),
+                    heard_by=card.get('heard_by'))
             except Exception as e:
                 # A map that will not draw must never take the OSD down -
                 # fall back silently to the normal idle screen.
