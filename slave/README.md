@@ -318,7 +318,9 @@ cost to learn.
 
 ## A Minitiouner plugged into the receiver itself
 
-A site that already has a Minitiouner doesn't need a separate Remote Rx. Plug the Minitiouner into a USB port on the Lynx receiver and run the same Remote Rx software on the receiver itself. It sends to Lynx over loopback (127.0.0.1, plain UDP), so nothing goes over the network. Lynx shows it as a Remote Rx with its own panel, tuned from the panel like any other.
+A site that already has a Minitiouner doesn't need a separate Remote Rx. Plug the Minitiouner into a USB port on the Lynx receiver and run the same Remote Rx software on the receiver itself. It sends to Lynx over loopback (127.0.0.1, plain UDP), so nothing goes over the network. Lynx gives it its own **USB Minitiouner** card in Config and its own panel, separate from the Picotuner and from any Remote Rx. A real Remote Rx can still be added alongside it.
+
+It is a single receiver, not a diversity input. Diversity stays with the Picotuner pair.
 
 On the receiver, logged in as its normal user (not root):
 
@@ -326,13 +328,13 @@ On the receiver, logged in as its normal user (not root):
 ~/lynx/slave/install.sh --local
 ```
 
-This builds Longmynd in your home folder, installs the Minitiouner's udev rule and starts the `lynx-slave` service. At the end it prints a status port (10997) and a key. In Lynx, go to **Config**, then **Remote Rx**, turn one on, and enter that port and key. Then set the frequency and symbol rate from the panel.
+This builds Longmynd in your home folder, installs the Minitiouner's udev rule and starts the `lynx-slave` service on status port 10897, which leaves 10997 free for a Remote Rx. Unplug the Minitiouner and plug it back in once, so the udev rule applies.
 
-Unplug the Minitiouner and plug it back in once after the first install, so the udev rule applies.
+Then in Lynx: **Config**, **USB Minitiouner**, switch it on and enter the frequency and symbol rate. There is no port or key to type in, because Lynx reads both from `/etc/lynx-slave.conf`.
 
-**Updating:** The local Remote Rx runs from the receiver's own `~/lynx` checkout, so the receiver's **Update Now** updates it too. Lynx reboots after an update, and the reboot restarts the Remote Rx. The Remote Rx's own Update button is refused on a local unit, and its journal says why. If it weren't refused, that button would force the whole receiver onto another branch.
+**Updating:** It runs from the receiver's own `~/lynx` checkout, so the receiver's **Update Now** updates it too. Lynx reboots after an update, and the reboot restarts it. Its panel has no Update button, and an update command sent to it is refused.
 
-If you run `install.sh --local` on an existing `/etc/lynx-slave.conf`, it changes only the host, transport and local flag, and keeps everything else.
+If you run `install.sh --local` on an existing `/etc/lynx-slave.conf`, it changes only the host, transport, status port and local flag, and keeps everything else.
 
 ## Moving it to another site
 

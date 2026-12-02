@@ -305,8 +305,11 @@ if [ "$local_mode" = true ]; then
     set_conf LYNX_HOST 127.0.0.1
     set_conf TRANSPORT udp
     set_conf LOCAL yes
+    # Its own status port, so a real Remote Rx can keep 10997. Lynx
+    # reads this (and the key) from this file: nothing to type in.
+    set_conf STATUS_PORT 10897
     if grep -q '^NAME="Remote Rx"$' "$conf"; then
-        set_conf NAME "Local Minitiouner"
+        set_conf NAME "USB Minitiouner"
         set_conf LOCATOR ""
     fi
     echo "Set up as a local Remote Rx: sending to Lynx on 127.0.0.1 over UDP"
@@ -340,8 +343,8 @@ if [ "$local_mode" = true ]; then
     key="$(sed -n 's/^KEY="\(.*\)"$/\1/p' "$conf" | tail -1)"
     status_port="$(sed -n 's/^STATUS_PORT="\(.*\)"$/\1/p' "$conf" | tail -1)"
     echo
-    echo "Now in Lynx: Config, Remote Rx. Turn one on with"
-    echo "    Status port: ${status_port:-10997}"
-    echo "    Key:         $key"
-    echo "and the Minitiouner appears on the panel. Tune it from there."
+    echo "Now in Lynx: Config, USB Minitiouner. Switch it on and enter the"
+    echo "frequency and symbol rate. No port or key to type in: Lynx reads"
+    echo "them from $conf (status port ${status_port:-10897})."
+    echo "Unplug and replug the Minitiouner once if it is not found."
 fi
