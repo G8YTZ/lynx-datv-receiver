@@ -5550,6 +5550,11 @@ def remote_display_name(i: int) -> str:
     st = remote_states[i]
     if st["name"]:
         return st["name"]
+    # The USB Minitiouner is named in its own Config card, so use that
+    # before it has said anything, rather than a generic "Slave Rx 2".
+    cfgs = remote_sources_cfg()
+    if i < len(cfgs) and cfgs[i].get("local"):
+        return str(cfgs[i].get("name") or "USB Minitiouner")
     return "Slave Rx" if len(remote_states) == 1 else f"Slave Rx {i + 1}"
 
 
@@ -11493,7 +11498,10 @@ async function loadCurrentConfig() {
         // the Remote Rx then vanished at the next restart (21 Nov 2026).
         const lm = cfg.local_minitiouner || {};
         document.getElementById('lm-enabled').checked = lm.enabled === true;
-        document.getElementById('lm-freq').value = lm.freq_khz ? (lm.freq_khz / 1000).toFixed(3) : '';
+        // A value saved before freqBoxToKhz() existed may be 1000 times
+        // too big; show it as it was meant so the next Save corrects it.
+        const lmKhz = lm.freq_khz > 100000000 ? lm.freq_khz / 1000 : lm.freq_khz;
+        document.getElementById('lm-freq').value = lmKhz ? (lmKhz / 1000).toFixed(3) : '';
         document.getElementById('lm-sr').value = lm.sr || '';
         document.getElementById('lm-name').value = lm.name || '';
 
@@ -12079,6 +12087,20 @@ async function remoteSrLabel() {
     }
 }
 
+// The box is in MHz, but a frequency typed in kHz (438000) is an easy
+// slip and was made on the first day (2 Dec 2026): it saved 438 GHz.
+// No DATV band is anywhere near 100 GHz, so anything above that was
+// meant as kHz. The box is rewritten so the page shows what was saved.
+function freqBoxToKhz(id) {
+    const box = document.getElementById(id);
+    let mhz = parseFloat(box.value) || 0;
+    if (mhz > 100000) {
+        mhz = mhz / 1000;
+        box.value = mhz.toFixed(3);
+    }
+    return Math.round(mhz * 1000);
+}
+
 async function saveLocalMinitiouner() {
     const statusEl = document.getElementById('lm-status');
     statusEl.textContent = 'Saving...';
@@ -12086,7 +12108,7 @@ async function saveLocalMinitiouner() {
     try {
         const body = { local_minitiouner: {
             enabled: document.getElementById('lm-enabled').checked,
-            freq_khz: Math.round((parseFloat(document.getElementById('lm-freq').value) || 0) * 1000),
+            freq_khz: freqBoxToKhz('lm-freq'),
             sr: parseInt(document.getElementById('lm-sr').value, 10) || 0,
             name: document.getElementById('lm-name').value.trim()
         }};
@@ -12112,7 +12134,7 @@ async function saveRemoteSource() {
             enabled: document.getElementById('rs-enabled').checked,
             status_port: parseInt(document.getElementById('rs-status-port').value, 10),
             srt_port: parseInt(document.getElementById('rs-srt-port').value, 10) || 0,
-            freq_khz: Math.round((parseFloat(document.getElementById('rs-freq').value) || 0) * 1000),
+            freq_khz: freqBoxToKhz('rs-freq'),
             sr: parseInt(document.getElementById('rs-sr').value, 10) || 0,
             name: document.getElementById('rs-name').value.trim(),
             locator: document.getElementById('rs-locator').value.trim().toUpperCase(),
