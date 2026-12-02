@@ -40,6 +40,18 @@ fi
 echo "=== Lynx DATV Receiver — Installer ==="
 echo ""
 
+# Not as root. Lynx lives in the installing user's home and runs as that
+# user's service; run as root it would install into /root instead. Easy
+# to do by accident on Armbian, whose first-login window is a root shell
+# (ROCK 5C, 2 Dec 2026).
+if [ "$(id -u)" -eq 0 ]; then
+  echo ">>> Please do not run this as root."
+  echo ">>> Log in as the user you created at first boot (for example"
+  echo ">>> 'ssh radxa@<address>' or 'ssh pi@<address>') and run it again."
+  echo ">>> It uses sudo by itself where it needs to."
+  exit 1
+fi
+
 # Which board. A Radxa ROCK 5T or 5C gets everything below, as a Pi
 # does, and then install/rock5t.sh for its own video stack, kiosk
 # start-up, fan and permissions (10 Nov 2026: one installer for every
@@ -72,6 +84,34 @@ else
   echo ">>>   curl -sSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/beta/install.sh | bash -s -- --branch beta"
 fi
 echo ""
+
+# --- Tidy up after a first boot ---------------------------
+# Armbian's first login builds the system languages. Where it cannot find
+# the time zone it builds every language (15 minutes or more on a 5C) and
+# can leave a line of /etc/locale.gen's explanation uncommented, which
+# then fails the "locales" package during the update below (ROCK 5C,
+# 2 Dec 2026). So: wait for any language build still running, comment
+# out any line of locale.gen that is not a language, and finish any
+# package left half-configured.
+if pgrep -x locale-gen >/dev/null 2>&1 || pgrep -x localedef >/dev/null 2>&1; then
+  echo "--- Waiting for the first-boot language build to finish ---"
+  while pgrep -x locale-gen >/dev/null 2>&1 || pgrep -x localedef >/dev/null 2>&1; do
+    sleep 10
+  done
+fi
+if [ -f /etc/locale.gen ]; then
+  LG_TMP="$(mktemp)"
+  awk '/^[[:space:]]*(#|$)/ {print; next}
+       /^[A-Za-z]+(_[A-Za-z]+)?[^ ]* [A-Za-z0-9_-]+[[:space:]]*$/ && !/^[A-Z][a-z]+ / {print; next}
+       {print "# " $0; fixed=1}
+       END {exit !fixed}' /etc/locale.gen > "$LG_TMP" && {
+    echo "--- Repairing /etc/locale.gen (a line that was not a language) ---"
+    sudo cp "$LG_TMP" /etc/locale.gen
+    sudo locale-gen >/dev/null || true
+  }
+  rm -f "$LG_TMP"
+fi
+sudo dpkg --configure -a || true
 
 # --- System update -----------------------------------------
 echo "--- Updating system packages (this can take a while on first run) ---"
@@ -608,8 +648,7 @@ fi
 # --- Clone the repo --------------------------------------------
 echo "--- Fetching Lynx ---"
 if [ -d ~/lynx ]; then
-  echo "~/lynx already exists - leaving it as-is."
-  echo "(Delete it first if you want a completely fresh clone instead.)"
+  echo "~/lynx already exists - keeping it (and your settings)."
   # An existing clone keeps the branch it is on, and the rest of this
   # script follows it. Previously this only warned about a mismatch,
   # which was right while BRANCH was hardcoded per-branch; now that it
@@ -634,6 +673,24 @@ if [ -d ~/lynx ]; then
       echo "~/lynx is on '$EXISTING_BRANCH' - continuing on that branch."
       echo "(Use the Update Channel setting in the Web UI to change channel.)"
       BRANCH="$EXISTING_BRANCH"
+    fi
+  fi
+  # Bring it up to date, so running the installer again picks up fixes
+  # to the installer's own steps (the ROCK set-up runs from this copy).
+  # Before, it was left as it was, and a fix pushed to GitHub reached a
+  # rerun only after a git pull by hand (ROCK 5C, 2 Dec 2026). Only a
+  # fast-forward on the branch we are using, and only with no local
+  # edits: anything else is left alone, with a note.
+  if [ "$EXISTING_BRANCH" = "$BRANCH" ]; then
+    if [ -z "$(git -C ~/lynx status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+      if git -C ~/lynx pull --ff-only -q; then
+        echo "Brought up to date: $(git -C ~/lynx log -1 --format='%h %s' | cut -c1-70)"
+      else
+        echo ">>> Could not update ~/lynx (no network, or it has diverged)."
+        echo ">>> Continuing with the copy as it is."
+      fi
+    else
+      echo ">>> ~/lynx has local changes - left as it is, not updated."
     fi
   fi
 else
