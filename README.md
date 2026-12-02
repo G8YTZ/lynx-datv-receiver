@@ -40,9 +40,13 @@ Start Lynx, then set your Picotuner's IP address and your site details from the 
 
 ## Requirements
 
+> **We recommend the Radxa ROCK 5C with 2 GB of RAM.** For Lynx it is better than a Raspberry Pi 5, and cheaper: hardware 4K decoding and a hardware SRT encoder, and 2 GB is plenty (a working receiver uses under a third of it).
+>
+> ⚠️ **On a ROCK 5C, read the red box in the install guide's Section 3.1 before installing:** wait for Armbian's first login to finish, set your time zone, and install as your own user, never as root.
+
 - One of:
   - **Raspberry Pi 5** (4 GB or more), running Raspberry Pi OS with Desktop. A Pi 4 also runs Lynx, without 4K.
-  - **Radxa ROCK 5C** (the full 5C, not the 5C Lite, which has no GPU), running Armbian Debian 13 (trixie), **Minimal, vendor kernel**. The vendor kernel is the one with Rockchip's video decoder and encoder; Armbian's "current" kernel has neither. The 5C drives 4K with most of the board idle, encodes the SRT output in hardware up to 2160p50, and runs without a desktop. See the install guide's Section 1.3 for choosing between it and a Pi 5.
+  - **Radxa ROCK 5C** (the full 5C, not the 5C Lite, which has no GPU; 2 GB is enough), running Armbian Debian 13 (trixie), **Minimal, vendor kernel**. The vendor kernel is the one with Rockchip's video decoder and encoder; Armbian's "current" kernel has neither. The 5C drives 4K with most of the board idle, encodes the SRT output in hardware up to 2160p50, and runs without a desktop. See the install guide's Section 1.3 for choosing between it and a Pi 5.
   - The **ROCK 5T** is Lynx-Tx's board (the transmitter), not a receiver.
 - A Picotuner (WinterHill firmware) on the same network
 - Optionally, a SiliconDust HDHomeRun for DVB-T/T2/C. The narrow amateur bandwidths are available only on the **HDHR5-2DT** (two tuners) and **HDHR5-4DT** (four tuners), **both now discontinued**, so second-hand only. No other model has them, and SiliconDust know of no other demodulator supporting anything narrower than 1.7 MHz as standard. They have said they would like to make a new model for this. Tuning range 44 to 866 MHz, so 2m and 70cm are usable and 23cm is out of reach
