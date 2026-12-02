@@ -270,7 +270,11 @@ sudo loginctl enable-linger "$LYNX_USER"
 # start. Debian's own recommended fix: allow unprivileged ICMP sockets.
 say "Unprivileged ping"
 echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/99-lynx-ping.conf >/dev/null
-sudo sysctl --system >/dev/null
+# Load just this file. "sysctl --system" reloads every file, and one bad
+# line anywhere (Armbian's net.core.default_qdisc on a vendor kernel
+# without fq, ROCK 5C, 2 Dec 2026) fails it, and set -e then stopped the
+# installer here, before the fan and the service environment.
+sudo sysctl -p /etc/sysctl.d/99-lynx-ping.conf >/dev/null || true
 
 # --- Fan: hold the SoC at a steady 40 C --------------------------------
 # Armbian only steps the fan up at 60 C, in five coarse speeds. lynx_fan.py
