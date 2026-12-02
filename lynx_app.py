@@ -10555,8 +10555,8 @@ def config_page():
                         </p>
                         <div class="row g-2 mb-2">
                             <div class="col-6">
-                                <label class="form-label small mb-1" for="rs-freq">Frequency (MHz)</label>
-                                <input type="number" min="0" step="0.001" class="form-control form-control-sm" id="rs-freq" placeholder="1304.000">
+                                <label class="form-label small mb-1" for="rs-freq">Frequency (kHz)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="rs-freq" placeholder="1304000">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="rs-sr">Symbol rate (kS/s)</label>
@@ -10600,8 +10600,8 @@ def config_page():
                         </div>
                         <div class="row g-2 mb-2">
                             <div class="col-6">
-                                <label class="form-label small mb-1" for="lm-freq">Frequency (MHz)</label>
-                                <input type="number" min="0" step="0.001" class="form-control form-control-sm" id="lm-freq" placeholder="1249.000">
+                                <label class="form-label small mb-1" for="lm-freq">Frequency (kHz)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="lm-freq" placeholder="1249000">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="lm-sr">Symbol rate (kS/s)</label>
@@ -11501,7 +11501,7 @@ async function loadCurrentConfig() {
         // A value saved before freqBoxToKhz() existed may be 1000 times
         // too big; show it as it was meant so the next Save corrects it.
         const lmKhz = lm.freq_khz > 100000000 ? lm.freq_khz / 1000 : lm.freq_khz;
-        document.getElementById('lm-freq').value = lmKhz ? (lmKhz / 1000).toFixed(3) : '';
+        document.getElementById('lm-freq').value = lmKhz || '';
         document.getElementById('lm-sr').value = lm.sr || '';
         document.getElementById('lm-name').value = lm.name || '';
 
@@ -11509,7 +11509,7 @@ async function loadCurrentConfig() {
         document.getElementById('rs-enabled').checked = rs0.enabled === true;
         document.getElementById('rs-status-port').value = rs0.status_port ?? 10997;
         document.getElementById('rs-srt-port').value = rs0.srt_port ? rs0.srt_port : '';
-        document.getElementById('rs-freq').value = rs0.freq_khz ? (rs0.freq_khz / 1000).toFixed(3) : '';
+        document.getElementById('rs-freq').value = rs0.freq_khz || '';
         document.getElementById('rs-sr').value = rs0.sr || '';
         document.getElementById('rs-name').value = rs0.name || '';
         document.getElementById('rs-locator').value = rs0.locator || '';
@@ -12087,18 +12087,19 @@ async function remoteSrLabel() {
     }
 }
 
-// The box is in MHz, but a frequency typed in kHz (438000) is an easy
-// slip and was made on the first day (2 Dec 2026): it saved 438 GHz.
-// No DATV band is anywhere near 100 GHz, so anything above that was
-// meant as kHz. The box is rewritten so the page shows what was saved.
+// The box is in kHz, like the tuning boxes on the Rx page (Justin,
+// 2 Dec 2026: the MHz box here was the odd one out, and 438000 typed
+// into it saved 438 GHz). A figure typed in MHz (438.0) is still taken:
+// no DATV band is below 10 MHz, so anything under 10000 was meant as
+// MHz. The box is rewritten so the page shows what was saved.
 function freqBoxToKhz(id) {
     const box = document.getElementById(id);
-    let mhz = parseFloat(box.value) || 0;
-    if (mhz > 100000) {
-        mhz = mhz / 1000;
-        box.value = mhz.toFixed(3);
+    let v = parseFloat(box.value) || 0;
+    if (v > 0 && v < 10000) {
+        v = v * 1000;
+        box.value = Math.round(v);
     }
-    return Math.round(mhz * 1000);
+    return Math.round(v);
 }
 
 async function saveLocalMinitiouner() {
