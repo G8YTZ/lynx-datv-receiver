@@ -8382,6 +8382,25 @@ def _tri_watch_present():
     return bool(globals().get('tri_watch_enabled'))
 
 
+def _displayed_remote_state():
+    """The state of the Remote Rx on screen, or None.
+
+    For the notifications manager. Only in RF mode and only for an
+    enabled Remote Rx, so a stream or a local tuner on screen gives
+    None and the manager behaves exactly as it always did.
+    """
+    try:
+        rid = displayed_receiver_id
+        if current_mode != "rf" or rid is None or rid < REMOTE_RECEIVER_ID_BASE:
+            return None
+        i = rid - REMOTE_RECEIVER_ID_BASE
+        if 0 <= i < len(remote_states) and remote_states[i]["enabled"]:
+            return remote_states[i]
+    except Exception:
+        pass
+    return None
+
+
 def _stream_is_being_shown():
     """True when a web stream is what's currently on screen.
 
@@ -18506,7 +18525,11 @@ if __name__ == "__main__":
         # read the tuner state directly, so they worked perfectly and
         # hid the problem: a receiver could sit showing a picture from
         # Rx2 while logging nothing at all.
-        get_diversity_enabled=lambda: diversity_enabled)
+        get_diversity_enabled=lambda: diversity_enabled,
+        # The Remote Rx on screen, USB Minitiouner included, so it
+        # switches Companion, keys GPIO Tx and logs QRZ/Slack like a
+        # local tuner (2 Dec 2026).
+        get_displayed_remote=_displayed_remote_state)
     notification_manager.start()
     print("Picotuner monitor started.")
 
