@@ -63,7 +63,7 @@ class RoutingTests(unittest.TestCase):
             src = f.read()
         src = src.replace("/etc/lynx-slave.conf", self.conf)
         src = src.replace(
-            'SLAVE_DIR="${LYNX_SLAVE_DIR:-/home/pi/lynx-datv-receiver/slave}"',
+            'SLAVE_DIR="${LYNX_SLAVE_DIR:-${HOME:-/home/pi}/lynx-datv-receiver/slave}"',
             'SLAVE_DIR="%s"' % self.slave)
         w = os.path.join(self.root, "wrapper")
         with open(w, "w") as f:
@@ -204,6 +204,21 @@ class RoutingTests(unittest.TestCase):
         logged the same cheerful line as a working one."""
         _, _, err = self.run_wrapper(detected="picotuner")
         self.assertIn("Tuner detected: picotuner", err)
+
+
+    # ── LOCAL=yes, a Remote Rx on the receiver itself ────────────
+
+    def test_local_passes_local(self):
+        with open(self.conf, "a") as f:
+            f.write("LOCAL=yes\n")
+        for detected in ("minitiouner", "knucker", "picotuner"):
+            with self.subTest(detected):
+                _, args, _ = self.run_wrapper(detected=detected)
+                self.assertIn("--local", args)
+
+    def test_a_remote_card_is_not_local(self):
+        _, args, _ = self.run_wrapper(detected="minitiouner")
+        self.assertNotIn("--local", args)
 
 
 if __name__ == "__main__":

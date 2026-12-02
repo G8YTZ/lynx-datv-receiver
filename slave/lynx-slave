@@ -24,10 +24,11 @@ ARGS=("$LYNX_HOST" --freq "$FREQ" --sr "$SR")
 [ -n "${SRT_PORT:-}" ]     && ARGS+=(--srt-port "$SRT_PORT")
 [ -n "${SRT_LATENCY:-}" ]  && ARGS+=(--srt-latency "$SRT_LATENCY")
 [ -n "${KEY:-}" ]          && ARGS+=(--key "$KEY")
+[ "${LOCAL:-}" = yes ]     && ARGS+=(--local)
 
 # From the repo checkout, so a git pull updates the Slave. LYNX_SLAVE_DIR
 # in the conf points elsewhere if the checkout lives somewhere else.
-SLAVE_DIR="${LYNX_SLAVE_DIR:-/home/pi/lynx-datv-receiver/slave}"
+SLAVE_DIR="${LYNX_SLAVE_DIR:-${HOME:-/home/pi}/lynx-datv-receiver/slave}"
 
 # Which tuner is on the end of the USB cable. Done at every start rather
 # than once at install, so swapping a Minitiouner for a Knucker needs a
@@ -54,7 +55,7 @@ fi
 # format is the same; without it, the report-only source keeps the card
 # visible and updatable instead of flapping on a longmynd that cannot
 # see the tuner.
-PICO_DIR="${PICOTUNER_DIR:-/home/pi/longmynd-pico}"
+PICO_DIR="${PICOTUNER_DIR:-${HOME:-/home/pi}/longmynd-pico}"
 EXTRA=()
 case "$KIND" in
     knucker)   SOURCE=knucker_source.py ;;
