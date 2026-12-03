@@ -1158,18 +1158,25 @@ def _source_view(state):
         # in the stream fields.
         v["codec"] = None
         v["audio_codec"] = None
+        # Nor is any callsign a stream's: the Picotuner's and the
+        # HDHomeRun's are their last stations', and the HDHomeRun's put
+        # "VK3RTV2" over Rob VK3IE's VK3RGL-2 stream (3 Dec 2026). The
+        # stream's own name is what names it.
+        v.update({"callsign": "", "hdhr_callsign": "",
+                  "callsign_name": "", "callsign_locator": ""})
         return v
     if state.get("mode") != "dvbt":
-        if state.get("stream_name"):
-            # lynx_app.py keeps the name of the last stream played -
-            # and choosing a Remote Rx plays one, named after it - long
-            # after the stream has gone. Outside stream mode it names
-            # nothing on screen, and as a fallback for the callsign it
-            # put "Lenham Remote Rx" on a local tuner's searching box.
-            v = dict(state)
-            v["stream_name"] = ""
-            return v
-        return state
+        v = dict(state)
+        # The HDHomeRun's callsign belongs to DVB-T mode only; on an RF
+        # receiver searching it stood in for the missing callsign.
+        v["hdhr_callsign"] = ""
+        # lynx_app.py keeps the name of the last stream played - and
+        # choosing a Remote Rx plays one, named after it - long after
+        # the stream has gone. Outside stream mode it names nothing on
+        # screen, and as a fallback for the callsign it put "Lenham
+        # Remote Rx" on a local tuner's searching box.
+        v["stream_name"] = ""
+        return v
     v = dict(state)
     locked = bool(state.get("dvbt_locked"))
     call = (state.get("hdhr_callsign") or "").strip()
