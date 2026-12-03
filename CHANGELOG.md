@@ -15,6 +15,7 @@ All notable changes to Lynx are documented here, in reverse chronological order.
 - **The programme box only appears when the stream playing is sending two or more programmes**, taken from what the player sees now. It used to fall back on a list remembered per frequency, which offered the two programmes of a GB3OO test on 437 MHz to a single-programme station there later. If a transmitter starts its second programme after Lynx has begun playing, the box appears after the next tune.
 - **Watch / On screen on every receiver panel**, local tuners and Remote Rx alike, so the picture can come back from a Remote without retuning.
 - **The incoming resolution in the Lynx Bar**, as Lynx for Enigma2 and Apple TV show it: "1080p25 H265" in the column the codec had, for every source, once a picture is arriving. The audio codec gives way to make room; the receiver page's IN badge still has the full detail, HDR included. Asked for by Ian.
+- A stream was labelled with the last station received on a tuner (Rob VK3IE's VK3RGL-2 stream showed VK3RTV2, his HDHomeRun's last DVB-T station), in the Lynx Bar and the top-left box. A stream is now named by its own name only, and an RF receiver searching no longer borrows the HDHomeRun's callsign either.
 - The Lynx Bar called every stream H265: it took the codec from the Picotuner's last RF station. It now shows what the player is actually decoding, and on a stream never the Picotuner's.
 - **Pathfinder plots from the site that actually heard the signal.** A Remote Rx contact is measured from the Remote, not from home.
 

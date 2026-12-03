@@ -476,9 +476,29 @@ class DvbtTests(unittest.TestCase):
                            "stream_name": "Lenham Remote Rx"})
         self.assertNotIn("Lenham", str(o._bar_trigger_signature()))
 
-    def test_other_modes_are_untouched(self):
+    def test_a_stream_wears_no_old_callsign(self):
+        """Rob VK3IE, 3 Dec 2026: the VK3RGL-2 stream was labelled
+        VK3RTV2, the HDHomeRun's last DVB-T station."""
+        o = self.cls()
+        st = {"mode": "stream", "stream_name": "VK3RGL-2",
+              "callsign": "G8YTZ", "callsign_name": "Justin",
+              "hdhr_callsign": "VK3RTV2", "locked": False}
+        v = self.ns["_source_view"](st)
+        self.assertEqual(("", "", ""), (v["callsign"], v["hdhr_callsign"],
+                                        v["callsign_name"]))
+        self.state.clear(); self.state.update(st)
+        self.assertEqual("VK3RGL-2", o._bar_trigger_signature()[1])
+
+    def test_rf_searching_wears_no_dvbt_callsign(self):
+        v = self.ns["_source_view"]({"mode": "rf", "locked": False,
+                                     "callsign": "", "hdhr_callsign": "VK3RTV2"})
+        self.assertEqual("", v["hdhr_callsign"])
+
+    def test_rf_keeps_its_own_fields(self):
         st = dict(self.PICO, mode="rf")
-        self.assertEqual(st, self.ns["_source_view"](st))
+        v = self.ns["_source_view"](st)
+        for k in ("locked", "frequency", "sr_ks", "modcod", "mer", "callsign"):
+            self.assertEqual(st[k], v[k])
 
     def test_nothing_known_is_not_a_crash(self):
         for st in ({"mode": "dvbt"},
