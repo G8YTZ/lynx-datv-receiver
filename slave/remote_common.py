@@ -348,6 +348,16 @@ class SettingsReceiver(threading.Thread):
         if cmd["v"] <= self.args.update_version:
             return   # already done, or a replayed packet
         self.args.update_version = cmd["v"]
+        if getattr(self.args, "local", False):
+            # A local Remote Rx runs from the receiver's own checkout
+            # (~/lynx/slave). An update here is a forced checkout of
+            # THAT tree, which would switch the whole receiver to
+            # another branch behind its back. The receiver's own Update
+            # Now looks after this code instead.
+            print(f"[update] refused: this is a local Remote Rx sharing "
+                  f"the receiver's checkout - use Update Now on the "
+                  f"receiver instead")
+            return
         print(f"[update] asked by {addr[0]} to update to {cmd['ref']}")
         ok, msg, restart = updater.perform_update(
             self.args.slave_dir, self.args.slave_dir, cmd["ref"],
@@ -412,6 +422,10 @@ def add_common_args(ap, sr_help: str):
                          "the repeater; without it this Remote Rx is "
                          "configured locally only")
     ap.add_argument("--settings-file", default=DEFAULT_SETTINGS_FILE)
+    ap.add_argument("--local", action="store_true",
+                    help="running on the receiver itself, from the "
+                         "receiver's checkout: remote updates are refused "
+                         "and the receiver's own Update Now applies")
     return ap
 
 
@@ -449,7 +463,10 @@ def prepare(args, sr_units: str, tuner_kind: str):
     # limit the previous commit is restored and we exit so systemd
     # brings us back on the old code. This is the net under a bad
     # update that got past the compile and start checks.
-    rolled, why = updater.startup_check(args.slave_dir, args.update_file)
+    # Not for a local Remote Rx: it never takes a remote update, and a
+    # rollback here would rewind the receiver's own checkout.
+    rolled, why = (False, "") if args.local else \
+        updater.startup_check(args.slave_dir, args.update_file)
     if rolled:
         print(f"[update] {why} - restarting on the restored version")
         return 0

@@ -3,6 +3,14 @@
 #
 #   cd ~/lynx-datv-receiver/slave && ./install.sh
 #
+# Or, on a Lynx receiver with a Minitiouner plugged straight into it:
+#
+#   ~/lynx/slave/install.sh --local
+#
+# which runs the same Remote Rx on the receiver itself, sending to Lynx
+# over loopback (127.0.0.1, plain UDP). Lynx then shows the Minitiouner
+# as a Remote Rx like any other. See slave/README.md.
+#
 # Puts the wrapper and the systemd unit in place, keeps an existing
 # /etc/lynx-slave.conf (only adding the transport settings it lacks), and
 # restarts the service. Run again after a git pull that changes the
@@ -10,18 +18,28 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
-# The Remote Rx runs as pi, from /home/pi. Raspberry Pi Imager asks for a
-# username and offers no default, so a card is easily built with another
-# one - and then this script used to get as far as installing packages
-# before failing on "could not create leading directories of
-# '/home/pi/longmynd'". Stop before touching anything instead.
-if [ "$(id -un)" != "pi" ]; then
-    echo "The Lynx Remote Rx must be installed as the user 'pi'." >&2
-    echo "This card's user is '$(id -un)'." >&2
-    echo >&2
-    echo "Re-flash the card with Raspberry Pi Imager, and in its settings" >&2
-    echo "set the username to: pi" >&2
-    echo "Then follow the README again. Nothing has been changed on this card." >&2
+# Runs as whoever installs it, from their home directory. It used to
+# insist on the user pi, because every path was /home/pi; a Remote Rx on
+# a Lynx receiver (--local) is radxa or whatever that board was built
+# with, so the paths now follow the user instead. On a pi card nothing
+# changes: $HOME is /home/pi, exactly as before.
+#
+# Never root: the service would then run as root, and Longmynd and the
+# settings it is sent would be root's.
+if [ "$(id -u)" -eq 0 ]; then
+    echo "Please do not run this as root." >&2
+    echo "Log in as the normal user (the one Lynx runs as) and run it again." >&2
+    echo "Nothing has been changed." >&2
+    exit 1
+fi
+svc_user="$(id -un)"
+svc_home="$HOME"
+
+local_mode=false
+for a in "$@"; do [ "$a" = "--local" ] && local_mode=true; done
+if [ "$local_mode" = true ] && [ ! -f "$here/../lynx_app.py" ]; then
+    echo "--local is for a Lynx receiver: run it from the receiver's own" >&2
+    echo "checkout, as  ~/lynx/slave/install.sh --local" >&2
     exit 1
 fi
 
@@ -32,7 +50,7 @@ fi
 
 # Longmynd, the BATC's open-source Minitiouner driver, built in ~/longmynd.
 # Skipped if it is already there, so running this again is harmless.
-lm_dir=/home/pi/longmynd
+lm_dir="$svc_home/longmynd"
 if [ ! -x "$lm_dir/longmynd" ]; then
     echo "Building Longmynd in $lm_dir"
     sudo apt-get install -y git make gcc libusb-1.0-0-dev libasound2-dev
@@ -83,7 +101,7 @@ if [ "$knucker_wanted" = false ] \
     echo "A Knucker is plugged in: installing its driver as well"
 fi
 
-cte=/home/pi/knucker/CombiTunerExpress
+cte="$svc_home/knucker/CombiTunerExpress"
 if [ "$knucker_wanted" = true ]; then
     if ! dpkg --print-foreign-architectures | grep -qx armhf; then
         echo "Adding the armhf architecture for the Knucker's 32-bit driver"
@@ -166,7 +184,7 @@ if [ "$pico_wanted" = false ] \
     echo "A PicoTuner is plugged in: building its longmynd as well"
 fi
 
-pico_dir=/home/pi/longmynd-pico
+pico_dir="$svc_home/longmynd-pico"
 if [ "$pico_wanted" = true ] && [ ! -x "$pico_dir/longmynd" ]; then
     echo "Building Ryde's longmynd (PicoTuner support) in $pico_dir"
     echo "This is a second longmynd build: expect it to be slow on a Zero."
@@ -242,7 +260,7 @@ if [ -r "$CONF" ]; then
     # shellcheck disable=SC1090
     . "$CONF"
 fi
-SLAVE_DIR="${LYNX_SLAVE_DIR:-/home/pi/lynx-datv-receiver/slave}"
+SLAVE_DIR="${LYNX_SLAVE_DIR:-${HOME:-/home/pi}/lynx-datv-receiver/slave}"
 WRAPPER="$SLAVE_DIR/lynx-slave"
 [ -r "$WRAPPER" ] || { echo "Cannot read $WRAPPER" >&2; exit 1; }
 # Through bash rather than exec'ing it directly, so a checkout whose
@@ -250,7 +268,12 @@ WRAPPER="$SLAVE_DIR/lynx-slave"
 exec /bin/bash "$WRAPPER" "$@"
 SHIM
 sudo chmod 755 /usr/local/bin/lynx-slave
-sudo install -m 644 "$here/lynx-slave.service" /etc/systemd/system/lynx-slave.service
+# The unit in the repo says pi; put in whoever is installing it.
+sed -e "s|^User=pi\$|User=$svc_user|" \
+    -e "s|^WorkingDirectory=/home/pi\$|WorkingDirectory=$svc_home|" \
+    "$here/lynx-slave.service" \
+  | sudo tee /etc/systemd/system/lynx-slave.service >/dev/null
+sudo chmod 644 /etc/systemd/system/lynx-slave.service
 
 conf=/etc/lynx-slave.conf
 if [ ! -f "$conf" ]; then
@@ -267,9 +290,34 @@ else
     done
 fi
 
+# A local Remote Rx: the receiver is on this box, so loopback and plain
+# UDP. SRT would only add latency to a hop that cannot lose a packet.
+# Set every time --local is given, so it also converts an existing conf.
+# The locator is cleared because the receiver already knows where it is.
+set_conf() {
+    if grep -q "^$1=" "$conf"; then
+        sudo sed -i "s|^$1=.*|$1=\"$2\"|" "$conf"
+    else
+        echo "$1=\"$2\"" | sudo tee -a "$conf" >/dev/null
+    fi
+}
+if [ "$local_mode" = true ]; then
+    set_conf LYNX_HOST 127.0.0.1
+    set_conf TRANSPORT udp
+    set_conf LOCAL yes
+    # Its own status port, so a real Remote Rx can keep 10997. Lynx
+    # reads this (and the key) from this file: nothing to type in.
+    set_conf STATUS_PORT 10897
+    if grep -q '^NAME="Remote Rx"$' "$conf"; then
+        set_conf NAME "USB Minitiouner"
+        set_conf LOCATOR ""
+    fi
+    echo "Set up as a local Remote Rx: sending to Lynx on 127.0.0.1 over UDP"
+fi
+
 # Remote configuration: a key shared with the repeater, and somewhere
 # the service (running as pi) can keep the settings it is sent.
-sudo install -d -o pi -g pi -m 755 /var/lib/lynx-slave
+sudo install -d -o "$svc_user" -g "$(id -gn)" -m 755 /var/lib/lynx-slave
 if ! grep -q '^KEY=' "$conf"; then
     key="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     echo "KEY=\"$key\"" | sudo tee -a "$conf" >/dev/null
@@ -281,7 +329,7 @@ fi
 
 # The wrapper runs the Python from this checkout. Say so in the conf if
 # the checkout is somewhere other than the default.
-default_dir=/home/pi/lynx-datv-receiver/slave
+default_dir="$svc_home/lynx-datv-receiver/slave"
 if [ "$here" != "$default_dir" ] && ! grep -q '^LYNX_SLAVE_DIR=' "$conf"; then
     echo "LYNX_SLAVE_DIR=\"$here\"" | sudo tee -a "$conf" >/dev/null
     echo "Added to $conf: LYNX_SLAVE_DIR=\"$here\""
@@ -291,3 +339,12 @@ sudo systemctl daemon-reload
 sudo systemctl enable lynx-slave >/dev/null
 sudo systemctl restart lynx-slave
 echo "lynx-slave restarted. Follow it with:  journalctl -u lynx-slave -f"
+if [ "$local_mode" = true ]; then
+    key="$(sed -n 's/^KEY="\(.*\)"$/\1/p' "$conf" | tail -1)"
+    status_port="$(sed -n 's/^STATUS_PORT="\(.*\)"$/\1/p' "$conf" | tail -1)"
+    echo
+    echo "Now in Lynx: Config, USB Minitiouner. Switch it on and enter the"
+    echo "frequency and symbol rate. No port or key to type in: Lynx reads"
+    echo "them from $conf (status port ${status_port:-10897})."
+    echo "Unplug and replug the Minitiouner once if it is not found."
+fi

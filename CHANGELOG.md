@@ -2,6 +2,18 @@
 
 All notable changes to Lynx are documented here, in reverse chronological order. Kept as short, scannable headlines - see the git history for full detail on any entry.
 
+## 2026-12-04
+
+**New**
+- **USB Minitiouner on the receiver itself.** A Minitiouner plugged straight into a Lynx receiver runs as a Remote Rx on that receiver (`~/lynx/slave/install.sh --local`), with its own USB Minitiouner card in Config (enabled, frequency, symbol rate, name) and its own panel, alongside any real Remote Rx. For GB3OO, which already has a Minitiouner. Not a diversity input.
+- **A Remote Rx on screen now drives Companion, the GPIO Tx pin, QRZ and Slack**, as a local tuner does, with its callsign and frequency as the contact. Nothing changes when a local tuner or a stream is on screen.
+- The Remote Rx installer runs as any user (radxa on a ROCK, pi on a Pi card as before), never as root.
+
+**Fixed**
+- Remote Rx and USB Minitiouner cards take the frequency in kHz, like the receiver page; a kHz figure typed into a MHz box (438000) is read as kHz rather than saved as 438 GHz.
+- The USB Minitiouner panel shows its own name before it first reports, not "Slave Rx 2".
+- Longmynd's error lines now reach the log (once per run of identical restarts), with a hint when the Minitiouner's NIM has no power; before, only "rc=42" every 3 s.
+
 ## 2026-12-01
 
 **New**

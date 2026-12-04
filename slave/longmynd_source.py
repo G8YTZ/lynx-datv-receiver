@@ -533,16 +533,27 @@ def main():
                          lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
 
     last_reported = None
+    seen_errors = {"last": None}
     while not stopping:
         started = time.time()
         print("[tuner] starting longmynd")
         # Inherited rather than discarded: under systemd these become
         # journal entries, so "rc=-11" arrives with whatever Longmynd
         # printed on the way down instead of on its own.
+        #
+        # It was DEVNULL in practice, and the first USB Minitiouner on a
+        # ROCK (2 Dec 2026) restarted every 3 s with only "rc=42" to go
+        # on; run by hand it said "failed to init a device - is the NIM
+        # powered on?". Longmynd's own ERROR lines now reach the journal,
+        # once per run of identical restarts. Its "Flow:" chatter does
+        # not: that is twenty lines every few seconds for ever.
         proc = subprocess.Popen(cmd, cwd=args.longmynd_dir,
                                 preexec_fn=os.setsid,
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
+        threading.Thread(target=_forward_errors, args=(proc, seen_errors),
+                         daemon=True).start()
 
         last_searching = 0.0
         while proc.poll() is None and not stopping:
@@ -585,6 +596,33 @@ def main():
 
     print(f"\nStopped. {status.sent} heartbeats sent.")
     return 0
+
+
+def _forward_errors(proc, seen):
+    """Pass Longmynd's ERROR lines to the journal.
+
+    Each restart's errors are printed only when they differ from the
+    last restart's, so a tuner that cannot start says why once rather
+    than every eight seconds. A hint is added for the one fault that
+    is not a software problem at all.
+    """
+    lines = []
+    try:
+        for line in proc.stdout:
+            line = line.rstrip()
+            if line.startswith("ERROR"):
+                lines.append(line)
+    except Exception:
+        return
+    key = "\n".join(lines)
+    if lines and key != seen["last"]:
+        for line in lines:
+            print(f"[longmynd] {line}")
+        if "NIM powered" in key:
+            print("[tuner] the Minitiouner's USB is fine but its tuner is not "
+                  "answering: check its DC power supply (USB alone does not "
+                  "power the NIM)")
+    seen["last"] = key
 
 
 if __name__ == "__main__":

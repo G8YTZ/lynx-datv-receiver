@@ -4541,6 +4541,8 @@ def start_slave_srt_listeners():
     for i, cfg in enumerate(remote_sources_cfg()):
         if not cfg.get('enabled') or i in slave_srt_by_index:
             continue
+        if cfg.get('local'):
+            continue   # loopback, plain UDP: nothing to listen for
         status_port = int(cfg.get('status_port', REMOTE_DEFAULT_STATUS_PORT))
         srt_port = int(cfg.get('srt_port') or status_port - lynx_relay.SRT_PORT_OFFSET)
         loopback = lynx_relay.SRT_LOOPBACK_BASE + i
@@ -5327,6 +5329,40 @@ def hdhr_stop_all():
 remote_states: list = []
 
 
+# A Minitiouner plugged into THIS receiver's USB (2 Dec 2026, for
+# GB3OO, which has a Minitiouner and no spare Picotuner). Lynx has never
+# driven a Minitiouner itself; the Remote Rx software has, through
+# Longmynd. So slave/install.sh --local runs that on this box, sending
+# here over loopback, and the receiver treats it as one more entry in
+# the Remote Rx list with its own Config card and its own panel.
+#
+# Its own status port, so a real Remote Rx can keep 10997: the quality
+# port is 10801 and the SRT port (unused: loopback is plain UDP) 10847.
+# The installer writes this into /etc/lynx-slave.conf, and the key the
+# installer made is read from there too, so nothing is typed in twice.
+#
+# Not a diversity input: Rx 1/Rx 2 diversity stays the Picotuner pair.
+LOCAL_MINI_STATUS_PORT = 10897
+LOCAL_SLAVE_CONF = "/etc/lynx-slave.conf"
+
+
+def local_slave_conf() -> dict:
+    """KEY and STATUS_PORT from the local Remote Rx's conf, or {} when
+    it has not been installed. Read each time: it is a few lines, and
+    re-running the installer must not need a Lynx restart to be seen."""
+    out = {}
+    try:
+        with open(LOCAL_SLAVE_CONF) as f:
+            for line in f:
+                line = line.strip()
+                for k in ("KEY", "STATUS_PORT", "LOCAL"):
+                    if line.startswith(k + "="):
+                        out[k] = line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
 def remote_sources_cfg() -> list:
     """The configured Slaves, as a list.
 
@@ -5334,14 +5370,52 @@ def remote_sources_cfg() -> list:
     a receiver configured before this became a list carries on working
     without anyone editing a file. Config written from here on uses
     'remote_sources'.
+
+    The USB Minitiouner, when configured, is appended LAST, after at
+    least one Remote Rx slot (a disabled placeholder if none is set
+    up). That keeps the Config page's Remote Rx at index 0 and the
+    Minitiouner's index fixed, so switching either on or off later
+    never moves the other's panel, state or video.
     """
     srcs = config.get('remote_sources')
     if isinstance(srcs, list):
-        return srcs
-    single = config.get('remote_source')
-    if isinstance(single, dict) and single:
-        return [single]
-    return []
+        out = list(srcs)
+    else:
+        single = config.get('remote_source')
+        out = [single] if isinstance(single, dict) and single else []
+    lm = config.get('local_minitiouner')
+    if isinstance(lm, dict) and lm:
+        if not out:
+            out.append({"enabled": False, "_placeholder": True})
+        conf = local_slave_conf()
+        try:
+            port = int(conf.get("STATUS_PORT") or LOCAL_MINI_STATUS_PORT)
+        except ValueError:
+            port = LOCAL_MINI_STATUS_PORT
+        out.append({
+            "enabled": bool(lm.get("enabled")),
+            "status_port": port,
+            "key": conf.get("KEY", ""),
+            "freq_khz": lm.get("freq_khz") or 0,
+            "sr": lm.get("sr") or 0,
+            "name": lm.get("name") or "USB Minitiouner",
+            "locator": "",
+            "settings_version": lm.get("settings_version") or 0,
+            "local": True,
+        })
+    return out
+
+
+def remote_is_local(i: int) -> bool:
+    cfgs = remote_sources_cfg()
+    return i < len(cfgs) and bool(cfgs[i].get("local"))
+
+
+def remote_is_hidden(i: int) -> bool:
+    """A placeholder slot nobody has switched on: no panel for it."""
+    cfgs = remote_sources_cfg()
+    return (i < len(cfgs) and bool(cfgs[i].get("_placeholder"))
+            and not remote_states[i]["enabled"])
 
 
 def _remote_int_or_none(parts, i):
@@ -5476,6 +5550,11 @@ def remote_display_name(i: int) -> str:
     st = remote_states[i]
     if st["name"]:
         return st["name"]
+    # The USB Minitiouner is named in its own Config card, so use that
+    # before it has said anything, rather than a generic "Slave Rx 2".
+    cfgs = remote_sources_cfg()
+    if i < len(cfgs) and cfgs[i].get("local"):
+        return str(cfgs[i].get("name") or "USB Minitiouner")
     return "Slave Rx" if len(remote_states) == 1 else f"Slave Rx {i + 1}"
 
 
@@ -6586,6 +6665,16 @@ class RemoteSourceConfigUpdate(BaseModel):
     srt_latency: Optional[int] = None
 
 
+class LocalMinitiounerConfigUpdate(BaseModel):
+    """The USB Minitiouner card: a Minitiouner on this receiver's own
+    USB, run by slave/install.sh --local. No port or key here: both are
+    read from /etc/lynx-slave.conf, which the installer wrote."""
+    enabled: bool = False
+    freq_khz: int = 0
+    sr: int = 0
+    name: str = ""
+
+
 class HdhomerunConfigUpdate(BaseModel):
     """The HDHomeRun card on the config page. There was no such section
     before, so its Save button saved nothing (patch_hdhr_after_atsc3.py)."""
@@ -6611,6 +6700,7 @@ class ConfigUpdateRequest(BaseModel):
     gnss: Optional[GnssConfigUpdate] = None
     squeak: Optional[SqueakConfigUpdate] = None
     remote_source: Optional[RemoteSourceConfigUpdate] = None
+    local_minitiouner: Optional[LocalMinitiounerConfigUpdate] = None
     hdhomerun: Optional[HdhomerunConfigUpdate] = None
 
 # ── Helpers ───────────────────────────────────────────────────
@@ -8292,6 +8382,25 @@ def _tri_watch_present():
     return bool(globals().get('tri_watch_enabled'))
 
 
+def _displayed_remote_state():
+    """The state of the Remote Rx on screen, or None.
+
+    For the notifications manager. Only in RF mode and only for an
+    enabled Remote Rx, so a stream or a local tuner on screen gives
+    None and the manager behaves exactly as it always did.
+    """
+    try:
+        rid = displayed_receiver_id
+        if current_mode != "rf" or rid is None or rid < REMOTE_RECEIVER_ID_BASE:
+            return None
+        i = rid - REMOTE_RECEIVER_ID_BASE
+        if 0 <= i < len(remote_states) and remote_states[i]["enabled"]:
+            return remote_states[i]
+    except Exception:
+        pass
+    return None
+
+
 def _stream_is_being_shown():
     """True when a web stream is what's currently on screen.
 
@@ -9256,6 +9365,12 @@ def get_status():
             {
                 "index": i,
                 "enabled": st["enabled"],
+                # The USB Minitiouner on this box, and a placeholder slot
+                # nobody has switched on (no panel drawn for that).
+                "local": remote_is_local(i),
+                "hidden": remote_is_hidden(i),
+                "installed": (bool(local_slave_conf().get("KEY"))
+                              if remote_is_local(i) else None),
                 "online": remote_online(i),
                 "locked": st["locked"],
                 "callsign": st["callsign"],
@@ -9592,6 +9707,10 @@ def remote_update(index: int):
     if index < 0 or index >= len(remote_states):
         raise HTTPException(status_code=404, detail=f"no Remote Rx {index}")
     cfgs = remote_sources_cfg()
+    if index < len(cfgs) and cfgs[index].get("local"):
+        raise HTTPException(status_code=400,
+                            detail="the USB Minitiouner runs from this "
+                                   "receiver's own code: Update Now updates it")
     key = str(cfgs[index].get("key") or "").strip() if index < len(cfgs) else ""
     if not key:
         raise HTTPException(status_code=400,
@@ -10455,8 +10574,8 @@ def config_page():
                         </p>
                         <div class="row g-2 mb-2">
                             <div class="col-6">
-                                <label class="form-label small mb-1" for="rs-freq">Frequency (MHz)</label>
-                                <input type="number" min="0" step="0.001" class="form-control form-control-sm" id="rs-freq" placeholder="1304.000">
+                                <label class="form-label small mb-1" for="rs-freq">Frequency (kHz)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="rs-freq" placeholder="1304000">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="rs-sr">Symbol rate (kS/s)</label>
@@ -10483,6 +10602,37 @@ def config_page():
                         <div id="rs-warning" class="alert alert-warning py-2 px-2 small mb-2" style="display:none;"></div>
                         <button class="btn btn-save" onclick="saveRemoteSource()">Save Remote Rx settings</button>
                         <span id="rs-status" class="save-status ms-2"></span>
+                    </div>
+                </div>
+                <div class="card mb-3">
+                    <div class="card-header">&#x1F50C; USB Minitiouner</div>
+                    <div class="card-body">
+                        <p class="text-muted small">
+                            A Minitiouner plugged into this receiver's own USB. It gets its own panel,
+                            separate from the Picotuner and from any Remote Rx. Not a diversity input:
+                            diversity stays with the Picotuner pair. Install it once on this receiver
+                            with <code>~/lynx/slave/install.sh --local</code>; there is no port or key to enter.
+                        </p>
+                        <div class="form-check form-switch mb-3">
+                            <input class="form-check-input" type="checkbox" id="lm-enabled">
+                            <label class="form-check-label" for="lm-enabled">Enabled</label>
+                        </div>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="lm-freq">Frequency (kHz)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="lm-freq" placeholder="1249000">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="lm-sr">Symbol rate (kS/s)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="lm-sr" placeholder="1500">
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small mb-1" for="lm-name">Name</label>
+                                <input type="text" maxlength="40" class="form-control form-control-sm" id="lm-name" placeholder="USB Minitiouner">
+                            </div>
+                        </div>
+                        <button class="btn btn-save" onclick="saveLocalMinitiouner()">Save USB Minitiouner settings</button>
+                        <span id="lm-status" class="save-status ms-2"></span>
                     </div>
                 </div>
                 <div class="card mb-3">
@@ -11365,11 +11515,20 @@ async function loadCurrentConfig() {
         // remote_source, so reading Enabled from the old key showed it
         // off after a save, and the next save wrote it off for real -
         // the Remote Rx then vanished at the next restart (21 Nov 2026).
+        const lm = cfg.local_minitiouner || {};
+        document.getElementById('lm-enabled').checked = lm.enabled === true;
+        // A value saved before freqBoxToKhz() existed may be 1000 times
+        // too big; show it as it was meant so the next Save corrects it.
+        const lmKhz = lm.freq_khz > 100000000 ? lm.freq_khz / 1000 : lm.freq_khz;
+        document.getElementById('lm-freq').value = lmKhz || '';
+        document.getElementById('lm-sr').value = lm.sr || '';
+        document.getElementById('lm-name').value = lm.name || '';
+
         const rs0 = (cfg.remote_sources && cfg.remote_sources[0]) || cfg.remote_source || {};
         document.getElementById('rs-enabled').checked = rs0.enabled === true;
         document.getElementById('rs-status-port').value = rs0.status_port ?? 10997;
         document.getElementById('rs-srt-port').value = rs0.srt_port ? rs0.srt_port : '';
-        document.getElementById('rs-freq').value = rs0.freq_khz ? (rs0.freq_khz / 1000).toFixed(3) : '';
+        document.getElementById('rs-freq').value = rs0.freq_khz || '';
         document.getElementById('rs-sr').value = rs0.sr || '';
         document.getElementById('rs-name').value = rs0.name || '';
         document.getElementById('rs-locator').value = rs0.locator || '';
@@ -11947,6 +12106,45 @@ async function remoteSrLabel() {
     }
 }
 
+// The box is in kHz, like the tuning boxes on the Rx page (Justin,
+// 2 Dec 2026: the MHz box here was the odd one out, and 438000 typed
+// into it saved 438 GHz). A figure typed in MHz (438.0) is still taken:
+// no DATV band is below 10 MHz, so anything under 10000 was meant as
+// MHz. The box is rewritten so the page shows what was saved.
+function freqBoxToKhz(id) {
+    const box = document.getElementById(id);
+    let v = parseFloat(box.value) || 0;
+    if (v > 0 && v < 10000) {
+        v = v * 1000;
+        box.value = Math.round(v);
+    }
+    return Math.round(v);
+}
+
+async function saveLocalMinitiouner() {
+    const statusEl = document.getElementById('lm-status');
+    statusEl.textContent = 'Saving...';
+    statusEl.className = 'save-status text-muted';
+    try {
+        const body = { local_minitiouner: {
+            enabled: document.getElementById('lm-enabled').checked,
+            freq_khz: freqBoxToKhz('lm-freq'),
+            sr: parseInt(document.getElementById('lm-sr').value, 10) || 0,
+            name: document.getElementById('lm-name').value.trim()
+        }};
+        const r = await fetch('/api/config', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+        });
+        if (!r.ok) throw new Error(await r.text());
+        statusEl.textContent = 'Saved. The Minitiouner retunes within seconds.';
+        statusEl.className = 'save-status text-success';
+    } catch (e) {
+        statusEl.textContent = 'Save failed - see console.';
+        statusEl.className = 'save-status text-danger';
+        console.error(e);
+    }
+}
+
 async function saveRemoteSource() {
     const statusEl = document.getElementById('rs-status');
     statusEl.textContent = 'Saving...';
@@ -11956,7 +12154,7 @@ async function saveRemoteSource() {
             enabled: document.getElementById('rs-enabled').checked,
             status_port: parseInt(document.getElementById('rs-status-port').value, 10),
             srt_port: parseInt(document.getElementById('rs-srt-port').value, 10) || 0,
-            freq_khz: Math.round((parseFloat(document.getElementById('rs-freq').value) || 0) * 1000),
+            freq_khz: freqBoxToKhz('rs-freq'),
             sr: parseInt(document.getElementById('rs-sr').value, 10) || 0,
             name: document.getElementById('rs-name').value.trim(),
             locator: document.getElementById('rs-locator').value.trim().toUpperCase(),
@@ -15365,6 +15563,15 @@ def update_config(req: ConfigUpdateRequest):
             srcs[0].update(new)
             on_disk['remote_sources'] = srcs
             on_disk.pop('remote_source', None)
+        if req.local_minitiouner is not None:
+            lm = dict(on_disk.get('local_minitiouner') or {})
+            new = req.local_minitiouner.model_dump()
+            # Same versioning as a Remote Rx: the time of saving, only
+            # when something the Minitiouner runs changed.
+            if any(lm.get(k) != new.get(k) for k in ("freq_khz", "sr", "name")):
+                new["settings_version"] = int(time.time())
+            lm.update(new)
+            on_disk['local_minitiouner'] = lm
 
         tmp_path = str(CONFIG_PATH) + ".tmp"
         with open(tmp_path, 'w') as f:
@@ -15372,7 +15579,7 @@ def update_config(req: ConfigUpdateRequest):
         os.replace(tmp_path, CONFIG_PATH)
 
         config = on_disk  # reload in-memory immediately - site fields take effect right away
-        if req.remote_source is not None:
+        if req.remote_source is not None or req.local_minitiouner is not None:
             try:
                 remote_apply_enabled()
             except Exception as e:
@@ -16591,6 +16798,12 @@ async function updateStatus() {
         remotes.forEach(function (rem) {
             const id = 'remote-' + rem.index;
             let panel = document.getElementById(id);
+            // A placeholder Remote Rx slot (only there to keep the USB
+            // Minitiouner's index fixed): no panel until it is switched on.
+            if (rem.hidden) {
+                if (panel) panel.remove();
+                return;
+            }
             if (!panel) {
                 panel = document.createElement('div');
                 panel.className = 'card mt-2';
@@ -16603,7 +16816,11 @@ async function updateStatus() {
             // Locator in the header rather than as a row: it is the one
             // thing a Slave has that a local receiver does not, and putting
             // it in the rows is what stopped the two panels looking alike.
-            const label = '&#x1F4E1; ' + (rem.name || 'Remote Rx')
+            // The USB Minitiouner is on this box: a plug, not a dish, and
+            // no locator, so it never reads as a site somewhere else.
+            const label = rem.local
+                ? '&#x1F50C; ' + (rem.name || 'USB Minitiouner')
+                : '&#x1F4E1; ' + (rem.name || 'Remote Rx')
                         + (rem.locator ? ' — ' + rem.locator : '');
             // Shown like every other panel, used or not (21 Nov 2026). A
             // Remote Rx switched off in Config says so instead of vanishing,
@@ -16611,7 +16828,15 @@ async function updateStatus() {
             if (!rem.enabled) {
                 setPanelState(id + '-header', id + '-status', label, 'offline');
                 document.getElementById(id + '-status').innerHTML =
-                    '<div class="text-muted small">Switched off in Config (Remote Rx: Enabled).</div>';
+                    '<div class="text-muted small">Switched off in Config ('
+                    + (rem.local ? 'USB Minitiouner' : 'Remote Rx') + ': Enabled).</div>';
+                return;
+            }
+            if (rem.local && rem.installed === false) {
+                setPanelState(id + '-header', id + '-status', label, 'offline');
+                document.getElementById(id + '-status').innerHTML =
+                    '<div class="text-muted small">Not installed yet: run '
+                    + '<code>~/lynx/slave/install.sh --local</code> on this receiver.</div>';
                 return;
             }
             // The Update button goes in the HEADER, not in the rows
@@ -16642,7 +16867,9 @@ async function updateStatus() {
             // machine nobody can reach must not be strandable from
             // here (G8YTZ, 24 Nov 2026).
             const moveTo = vr && vr.branch_differs ? vr.local_branch : null;
-            const hdrBtn = (vr && (vr.stale || moveTo))
+            // Never on the USB Minitiouner: it runs this receiver's own
+            // checkout, which Update Now looks after.
+            const hdrBtn = (!rem.local && vr && (vr.stale || moveTo))
                 ? '<button class="btn btn-sm btn-danger py-0 px-2" '
                   + 'style="float:right; margin-right:8px; font-size:0.75em;" '
                   // stopPropagation so pressing it can never also
@@ -16991,7 +17218,7 @@ async function loadSlaves() {
     if (!el) return;
     try {
         const s = await api('GET', '/api/status');
-        const remotes = s.remotes || [];
+        const remotes = (s.remotes || []).filter(function (r) { return !r.hidden; });
         if (!remotes.length) {
             el.innerHTML = '<div class="text-muted small p-3">No Remote Rx configured</div>';
             return;
@@ -17023,7 +17250,8 @@ async function loadSlaves() {
                     : '<button class="btn btn-sm btn-outline-success py-0" onclick="playSlave(' + r.index + ')">&#x25B6; Watch</button>');
             var kbps = live ? (r.video.kbps + ' kbps') : '';
             return '<div class="stream-item p-2 border-bottom border-secondary d-flex justify-content-between align-items-center gap-2">'
-                 + '<span class="small text-light">' + (r.name || ('Remote Rx ' + (r.index + 1)))
+                 + '<span class="small text-light">' + (r.local ? '&#x1F50C; ' : '')
+                 + (r.name || (r.local ? 'USB Minitiouner' : ('Remote Rx ' + (r.index + 1))))
                  + (r.locator ? ' <span class="text-muted">' + r.locator + '</span>' : '')
                  + (r.callsign ? '<br><span class="text-muted">' + r.callsign + '</span>' : '')
                  + (why && !onScreen ? '<br><span class="text-muted" style="font-size:0.8em">' + why + '</span>' : '')
@@ -18297,7 +18525,11 @@ if __name__ == "__main__":
         # read the tuner state directly, so they worked perfectly and
         # hid the problem: a receiver could sit showing a picture from
         # Rx2 while logging nothing at all.
-        get_diversity_enabled=lambda: diversity_enabled)
+        get_diversity_enabled=lambda: diversity_enabled,
+        # The Remote Rx on screen, USB Minitiouner included, so it
+        # switches Companion, keys GPIO Tx and logs QRZ/Slack like a
+        # local tuner (2 Dec 2026).
+        get_displayed_remote=_displayed_remote_state)
     notification_manager.start()
     print("Picotuner monitor started.")
 
