@@ -1125,6 +1125,16 @@ lynxRxTunedFrequency OBJECT-TYPE
         or not (0 for a stream)."
     ::= { lynxRx 7 }
 
+lynxRxTunedSymbolRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kS/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The symbol rate the receiver on screen is set to, searching or not
+        (0 for a stream)."
+    ::= { lynxRx 8 }
+
 lynxRxFrequency OBJECT-TYPE
     SYNTAX      Gauge32
     UNITS       "kHz"
@@ -1132,7 +1142,7 @@ lynxRxFrequency OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "The frequency the station on screen is locked on (0 while searching)."
-    ::= { lynxRx 8 }
+    ::= { lynxRx 9 }
 
 lynxRxSymbolRate OBJECT-TYPE
     SYNTAX      Gauge32
@@ -1140,8 +1150,8 @@ lynxRxSymbolRate OBJECT-TYPE
     MAX-ACCESS  read-only
     STATUS      current
     DESCRIPTION
-        "Its symbol rate."
-    ::= { lynxRx 9 }
+        "The symbol rate it is locked on (0 while searching)."
+    ::= { lynxRx 10 }
 
 lynxRxMer OBJECT-TYPE
     SYNTAX      Integer32
@@ -1150,7 +1160,7 @@ lynxRxMer OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Its MER."
-    ::= { lynxRx 10 }
+    ::= { lynxRx 11 }
 
 lynxRxMargin OBJECT-TYPE
     SYNTAX      Integer32
@@ -1159,7 +1169,7 @@ lynxRxMargin OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Its margin over the MER the mode needs."
-    ::= { lynxRx 11 }
+    ::= { lynxRx 12 }
 
 lynxRxLevel OBJECT-TYPE
     SYNTAX      Integer32
@@ -1168,7 +1178,7 @@ lynxRxLevel OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Its signal level (Picotuner firmware with a level table; 0 otherwise)."
-    ::= { lynxRx 12 }
+    ::= { lynxRx 13 }
 
 lynxRxModcod OBJECT-TYPE
     SYNTAX      DisplayString
@@ -1176,7 +1186,7 @@ lynxRxModcod OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Its modulation and code rate, such as QPSK 2/3."
-    ::= { lynxRx 13 }
+    ::= { lynxRx 14 }
 
 lynxRxVideo OBJECT-TYPE
     SYNTAX      DisplayString
@@ -1184,7 +1194,7 @@ lynxRxVideo OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "The picture arriving, such as 1080p25 H265."
-    ::= { lynxRx 14 }
+    ::= { lynxRx 15 }
 
 lynxRxAudio OBJECT-TYPE
     SYNTAX      DisplayString
@@ -1192,7 +1202,7 @@ lynxRxAudio OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "The sound codec arriving."
-    ::= { lynxRx 15 }
+    ::= { lynxRx 16 }
 
 lynxRxTunerOnline OBJECT-TYPE
     SYNTAX      TruthValue
@@ -1200,7 +1210,7 @@ lynxRxTunerOnline OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "The Picotuner is answering."
-    ::= { lynxRx 16 }
+    ::= { lynxRx 17 }
 
 lynxRxDiversity OBJECT-TYPE
     SYNTAX      TruthValue
@@ -1208,7 +1218,7 @@ lynxRxDiversity OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Diversity (two receivers combined) is on."
-    ::= { lynxRx 17 }
+    ::= { lynxRx 18 }
 
 lynxRxTriWatch OBJECT-TYPE
     SYNTAX      TruthValue
@@ -1216,7 +1226,7 @@ lynxRxTriWatch OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Tri-Watch (up to three sources watched at once) is on."
-    ::= { lynxRx 18 }
+    ::= { lynxRx 19 }
 
 lynxRxPlayerRestarts OBJECT-TYPE
     SYNTAX      Counter32
@@ -1224,7 +1234,7 @@ lynxRxPlayerRestarts OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Times the player has been restarted since Lynx started."
-    ::= { lynxRx 19 }
+    ::= { lynxRx 20 }
 
 lynxRxCpuTemp OBJECT-TYPE
     SYNTAX      Integer32
@@ -1233,7 +1243,7 @@ lynxRxCpuTemp OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "The board's processor temperature."
-    ::= { lynxRx 20 }
+    ::= { lynxRx 21 }
 
 lynxRxFanPercent OBJECT-TYPE
     SYNTAX      Gauge32 (0..100)
@@ -1242,7 +1252,7 @@ lynxRxFanPercent OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "The fan's speed, where the board has one under control (0 otherwise)."
-    ::= { lynxRx 21 }
+    ::= { lynxRx 22 }
 
 lynxRxUptime OBJECT-TYPE
     SYNTAX      Gauge32
@@ -1251,7 +1261,7 @@ lynxRxUptime OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Time since Lynx started."
-    ::= { lynxRx 22 }
+    ::= { lynxRx 23 }
 
 lynxRxCpuLoad OBJECT-TYPE
     SYNTAX      Gauge32
@@ -1260,7 +1270,7 @@ lynxRxCpuLoad OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "The one-minute load average as a share of all the cores."
-    ::= { lynxRx 23 }
+    ::= { lynxRx 24 }
 
 lynxRxDiskFreeMB OBJECT-TYPE
     SYNTAX      Gauge32
@@ -1269,7 +1279,7 @@ lynxRxDiskFreeMB OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Free space on the system drive."
-    ::= { lynxRx 24 }
+    ::= { lynxRx 25 }
 
 lynxRxVersion OBJECT-TYPE
     SYNTAX      DisplayString
@@ -1277,7 +1287,7 @@ lynxRxVersion OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "The Lynx version (branch and commit)."
-    ::= { lynxRx 25 }
+    ::= { lynxRx 26 }
 
 lynxRxBatcOnline OBJECT-TYPE
     SYNTAX      TruthValue
@@ -1285,7 +1295,7 @@ lynxRxBatcOnline OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "BATC's stream list is reachable."
-    ::= { lynxRx 26 }
+    ::= { lynxRx 27 }
 
 lynxRxRemotes OBJECT-TYPE
     SYNTAX      Gauge32
@@ -1293,7 +1303,7 @@ lynxRxRemotes OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Remote Rx configured and switched on."
-    ::= { lynxRx 27 }
+    ::= { lynxRx 28 }
 
 lynxRxRemotesDown OBJECT-TYPE
     SYNTAX      Gauge32
@@ -1301,7 +1311,7 @@ lynxRxRemotesDown OBJECT-TYPE
     STATUS      current
     DESCRIPTION
         "Remote Rx switched on but not answering: the one to alarm on (0 is healthy)."
-    ::= { lynxRx 28 }
+    ::= { lynxRx 29 }
 
 lynxRxRemoteTable OBJECT-TYPE
     SYNTAX      SEQUENCE OF LynxRxRemoteEntry
@@ -1326,7 +1336,8 @@ LynxRxRemoteEntry ::= SEQUENCE {
     lynxRxRemState     INTEGER,
     lynxRxRemCallsign  DisplayString,
     lynxRxRemFrequency Gauge32,
-    lynxRxRemLocator   DisplayString
+    lynxRxRemLocator   DisplayString,
+    lynxRxRemSymbolRate Gauge32
 }
 
 lynxRxRemIndex OBJECT-TYPE
@@ -1373,6 +1384,14 @@ lynxRxRemLocator OBJECT-TYPE
     STATUS      current
     DESCRIPTION "The Remote Rx's own square."
     ::= { lynxRxRemoteEntry 6 }
+
+lynxRxRemSymbolRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kS/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The symbol rate it is set to."
+    ::= { lynxRxRemoteEntry 7 }
 
 lynxTxGroup OBJECT-GROUP
     OBJECTS { lynxTxState, lynxSdrReachable, lynxRefState, lynxMixerRunning,
@@ -1446,9 +1465,9 @@ lynxEdgeCompliance MODULE-COMPLIANCE
     ::= { lynxConformance 6 }
 
 lynxRxGroup OBJECT-GROUP
-    OBJECTS { lynxRxState, lynxRxMode, lynxRxSource, lynxRxCallsign, lynxRxOperator, lynxRxLocator, lynxRxTunedFrequency, lynxRxFrequency, lynxRxSymbolRate, lynxRxMer, lynxRxMargin, lynxRxLevel, lynxRxModcod, lynxRxVideo, lynxRxAudio, lynxRxTunerOnline, lynxRxDiversity, lynxRxTriWatch, lynxRxPlayerRestarts, lynxRxCpuTemp, lynxRxFanPercent, lynxRxUptime, lynxRxCpuLoad, lynxRxDiskFreeMB, lynxRxVersion, lynxRxBatcOnline, lynxRxRemotes, lynxRxRemotesDown,
+    OBJECTS { lynxRxState, lynxRxMode, lynxRxSource, lynxRxCallsign, lynxRxOperator, lynxRxLocator, lynxRxTunedFrequency, lynxRxTunedSymbolRate, lynxRxFrequency, lynxRxSymbolRate, lynxRxMer, lynxRxMargin, lynxRxLevel, lynxRxModcod, lynxRxVideo, lynxRxAudio, lynxRxTunerOnline, lynxRxDiversity, lynxRxTriWatch, lynxRxPlayerRestarts, lynxRxCpuTemp, lynxRxFanPercent, lynxRxUptime, lynxRxCpuLoad, lynxRxDiskFreeMB, lynxRxVersion, lynxRxBatcOnline, lynxRxRemotes, lynxRxRemotesDown,
               lynxRxRemIndex, lynxRxRemName, lynxRxRemState, lynxRxRemCallsign,
-              lynxRxRemFrequency, lynxRxRemLocator }
+              lynxRxRemFrequency, lynxRxRemLocator, lynxRxRemSymbolRate }
     STATUS      current
     DESCRIPTION "Lynx-Rx status."
     ::= { lynxConformance 7 }

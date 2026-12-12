@@ -9534,6 +9534,15 @@ def snmp_values():
             st, source = picotuner_state_b, "Rx 2"
         else:
             st, source = picotuner_state, "Rx 1"
+            # No Picotuner here (none has answered since start) but a USB
+            # Minitiouner on the box: that is the receiver, not "Rx 1"
+            # (GB3OO's 5C, G8YTZ 12 Dec 2026).
+            if not picotuner_state.get("last_seen"):
+                for i, r in enumerate(remote_states):
+                    if r.get("enabled") and remote_is_local(i):
+                        remote = r
+                        st, source = r, remote_display_name(i)
+                        break
     elif current_mode == "stream":
         source = current_stream_name or ""
     locked = bool(st and st.get("locked"))
@@ -9550,13 +9559,18 @@ def snmp_values():
         freq_mhz = 0.0
     # What it is tuned to, searching or not: a Remote Rx's own frequency, or
     # the receiver's last tune (on-air kHz, as resumed at start-up).
-    tuned_khz = 0
+    tuned_khz = tuned_sr = 0
+    rcfgs = remote_sources_cfg()
     if remote is not None:
         tuned_khz = int(round(_num(remote.get("frequency")) * 1000))
+        i = remote_states.index(remote)
+        if i < len(rcfgs):
+            tuned_sr = int(_num(rcfgs[i].get("sr")))
     elif st is picotuner_state:
         last = load_last_state() or {}
         if last.get("mode") == "rf":
             tuned_khz = int(_num(last.get("freq")))
+            tuned_sr = int(_num(last.get("sr")))
     elif st is picotuner_state_b:
         tuned_khz = int(round(_num(on_air_frequency(2)) * 1000))
     vin = video_in_info or {}
@@ -9605,11 +9619,12 @@ def snmp_values():
                      "state": 1 if up and r.get("locked") else 2 if up else 3,
                      "callsign": r.get("callsign", "") if r.get("locked") else "",
                      "frequency_khz": int(_num(r.get("frequency"), 1000)),
-                     "locator": r.get("locator", "") or ""})
+                     "locator": r.get("locator", "") or "",
+                     "sr": int(_num((rcfgs[i] if i < len(rcfgs) else {}).get("sr")))})
     return {
         "state": state, "mode": current_mode or "idle", "source": source,
         "callsign": callsign, "operator": name, "locator": loc,
-        "tuned_khz": tuned_khz,
+        "tuned_khz": tuned_khz, "tuned_sr": tuned_sr,
         "frequency_khz": int(round(freq_mhz * 1000)) if locked else 0,
         "symbol_rate": int(_num(sig.get("symbol_rate"))),
         "mer_centi": int(round(_num(sig.get("mer"), 100))),
