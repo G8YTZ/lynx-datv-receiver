@@ -315,16 +315,32 @@ state = {
     "codec": "",
     "audio_codec": "",
     "programme": "",
-    # HDHomeRun (DVB-T/T2/C). Deliberately their own keys rather than
-    # reusing mer/margin: those are DVB-S2 measurements, and a 0-100
-    # quality percentage drawn under "MER" would invite exactly the
-    # comparison it is not valid to make.
+    # DVB-T/T2 quality, from whichever tuner is on screen: an
+    # HDHomeRun on the LAN, or a Knucker at a Remote Rx. One set of
+    # fields and one piece of drawing code for both - they are the same
+    # measurements and they should not acquire two implementations that
+    # can drift apart.
+    #
+    # Deliberately their own keys rather than reusing mer/margin: those
+    # are DVB-S2 measurements, and a 0-100 quality percentage drawn
+    # under "MER" would invite exactly the comparison it is not valid
+    # to make.
+    #
+    # dvbt_metrics says these are filled and should be drawn. It is
+    # NOT the same question as mode == "dvbt": a Knucker Remote Rx is
+    # mode "rf" like any other receiver, and still reports these.
+    "dvbt_metrics": False,
     "hdhr_online": False,
-    "hdhr_locked": False,
+    "dvbt_locked": False,
     "hdhr_lock_mode": "",
-    "hdhr_level": "",
-    "hdhr_snq": "",
-    "hdhr_seq": "",
+    "dvbt_level": "",
+    "dvbt_snq": "",
+    # SEQ comes from an HDHomeRun only. A Knucker has no equivalent -
+    # its PER is an error rate, where more is worse, and SEQ is a
+    # quality score, where more is better. One is not the other.
+    "dvbt_seq": "",
+    # dB, from a Knucker only. An HDHomeRun reports no SNR at all.
+    "dvbt_snr": "",
     "hdhr_bitrate_bps": 0,
     "hdhr_frequency_hz": None,
     "hdhr_service_name": "",
@@ -332,16 +348,32 @@ state = {
     "mode": "idle",
     "freq_khz": 437000,
     "sr_ks": 333,
+    # The units for sr_ks. A symbol rate for a DVB-S2 tuner, a channel
+    # bandwidth for the DVB-T/T2 Knucker, which measures no symbol rate
+    # at all. Carried beside the figure rather than hardcoded at the
+    # point it is drawn, so the two can never disagree.
+    "sr_units": "kS/s",
+    # SNR in dB, from a Knucker Remote Rx. Deliberately not "mer": see
+    # slave/knucker_source.py for why they are not interchangeable.
+    "snr": "",
     "stream_name": "",
     "stream_bitrate_kbps": None,
     "stream_video_codec": "",
     "stream_audio_codec": "",
+    "video_in": None,
     "stream_protocol": "",
     "mpv_transitioning": False,
     # None means the registry is not being published, so the old
     # mode-enumerating logic runs. True/False is the registry's answer.
     "sources_showing_picture": None,
     "portable_locator": "",
+    # The Remote Rx's locator while one is on screen; "" otherwise.
+    "remote_locator": "",
+    # The station's own QRZ square, and the receiver the picture came
+    # from. Both on the Lynx Bar's callsign chip.
+    "callsign_locator": "",
+    "rx_name": "",
+    "rx_locator": "",
     "tri_watch_notification": None,   # the current "someone else wants in" message text, or None
     "pathfinder": None,              # end-of-contact card dict, or None if none is due
     # How long the switch cover waits before drawing anything - the same
@@ -350,6 +382,16 @@ state = {
     # the API doesn't provide it (an older lynx_app.py).
     "pathfinder_delay_secs": 2.0,
     "pathfinder_placeholder": True,
+    # Lynx Bar: how long it holds before sliding back down (0 keeps it
+    # up), and the receiver page's button. Both arrive from
+    # /api/status - declared here so the first draw, which happens
+    # before the first poll returns, has something sane to read.
+    "lynx_bar_secs": 15,
+    "lynx_bar_cmd": None,
+    # The on-screen display's own timeout and Screen button, the same
+    # way: 0 Always, N seconds, -1 Off.
+    "osd_secs": 0,
+    "osd_cmd": None,
     # The other half of the configured Pathfinder window - see
     # _cover_max_secs(). Defaults to 30 if the API doesn't provide it
     # (an older lynx_app.py).
@@ -659,11 +701,13 @@ def poll_status():
             hh = ((data.get('lynx') or {}).get('hdhomerun')
                   or data.get('hdhomerun') or {})
             state["hdhr_online"] = bool(hh.get('online', False))
-            state["hdhr_locked"] = bool(hh.get('locked', False))
+            state["dvbt_locked"] = bool(hh.get('locked', False))
             state["hdhr_lock_mode"] = hh.get('lock_mode', "") or ""
-            state["hdhr_level"] = hh.get('level', "")
-            state["hdhr_snq"] = hh.get('snq', "")
-            state["hdhr_seq"] = hh.get('seq', "")
+            state["hdhr_tuned_mode"] = hh.get('tuned_mode', "") or ""
+            state["dvbt_level"] = hh.get('level', "")
+            state["dvbt_snq"] = hh.get('snq', "")
+            state["dvbt_seq"] = hh.get('seq', "")
+            state["dvbt_snr"] = ""      # an HDHomeRun reports none
             state["hdhr_bitrate_bps"] = hh.get('bitrate_bps', 0) or 0
             state["hdhr_frequency_hz"] = hh.get('frequency_hz')
             state["hdhr_service_name"] = hh.get('service_name', "") or ""
@@ -680,6 +724,7 @@ def poll_status():
             # The draw code only looks at it inside the dvbt branch
             # anyway, so there is nothing to guard against here.
             state["hdhr_callsign_name"] = hh.get('callsign_name', "") or ""
+            state["hdhr_callsign_locator"] = hh.get('callsign_locator', "") or ""
 
             div = data.get('diversity', {})
             diversity_enabled = div.get('enabled', False)
@@ -790,7 +835,13 @@ def poll_status():
             # isn't locked but B is. tri_watch and diversity are
             # mutually exclusive modes, so these two conditions never
             # genuinely compete in practice.
-            use_b = tri_watch_use_b or (diversity_enabled and not a_locked and b_locked)
+            # Or Rx 2 put on screen with its Watch button, which the
+            # backend reports as active_receiver 2. Without this the
+            # OSD and the Lynx Bar would describe Rx 1 over Rx 2's
+            # picture.
+            watched_b = (data.get('lynx', {}) or {}).get('active_receiver') == 2
+            use_b = (tri_watch_use_b or watched_b
+                     or (diversity_enabled and not a_locked and b_locked))
             source = tuner_b if use_b else pt
             state["locked_via"] = "b" if use_b else "a"
             state["tuner_b_pct_nul"] = tuner_b.get("pct_nul", "")
@@ -818,6 +869,7 @@ def poll_status():
             # fallback and plain single-receiver operation all populate
             # `source` the same way.
             state["callsign_name"] = source.get('callsign_name', '')
+            state["callsign_locator"] = source.get('callsign_locator', '')
             state["frequency"] = source.get('frequency', '')
             # The real on-air frequency where a converter is in use -
             # what the station is actually transmitting on, rather than
@@ -842,8 +894,21 @@ def poll_status():
             live_sr = source.get('symbol_rate', '')
             if live_sr:
                 state["sr_ks"] = live_sr
+            # Local tuners are DVB-S2 and have no SNR of their own.
+            # All reset explicitly, because the last thing on screen
+            # may have been a Knucker Remote Rx measuring a bandwidth,
+            # and its units, SNR and percentages must not outlive it.
+            state["sr_units"] = "kS/s"
+            state["snr"] = ""
             lynx = data.get('lynx', {})
             state["mode"]      = lynx.get('mode', 'idle')
+            # Set HERE, not up in the HDHomeRun block, because mode is
+            # only known at this point in the poll: doing it earlier
+            # read the PREVIOUS poll's mode and left the eye and the
+            # quality line one poll behind every source change.
+            # The Remote Rx block below overrides it for a Knucker,
+            # which reports these same figures while in mode "rf".
+            state["dvbt_metrics"] = (state["mode"] == "dvbt")
             # Matched on index rather than position in the list:
             # a disabled Slave still has a record, so the two are
             # not the same thing.
@@ -852,18 +917,28 @@ def poll_status():
             # other receiver, so the old stream_is_remote test
             # would never fire and the OSD would quietly show a
             # Slave using Rx 1's callsign and MER.
+            #
+            # Only while the source IS a receiver. lynx_app.py's
+            # active_receiver_id() already returns None outside RF
+            # mode; checked here too because this branch rewrites the
+            # mode to "rf", and doing that to a stream would take its
+            # Lynx Bar and corner boxes away with it.
             _active = lynx.get('active_receiver')
-            if _active is not None and _active >= 11:
+            if (state["mode"] == "rf" and _active is not None
+                    and _active >= 11):
                 for _rem in data.get('remotes', []):
                     if _rem.get('index') == _active - 11:
                         _remote_display = _rem
                         break
             state["mpv_running_for_rf"] = lynx.get('mpv_running_for_rf', False)
             state["stream_name"] = lynx.get('stream_name', '')
+            state["active_receiver"] = lynx.get('active_receiver')
             stream_info = lynx.get('stream_info') or {}
             state["stream_bitrate_kbps"] = stream_info.get('bitrate_kbps')
             state["stream_video_codec"] = stream_info.get('video_codec') or ""
             state["stream_audio_codec"] = stream_info.get('audio_codec') or ""
+            # What mpv is decoding, as the page's IN badge shows it.
+            state["video_in"] = lynx.get('video_in') or None
             state["stream_protocol"] = lynx.get('stream_protocol') or ""
             state["mpv_transitioning"] = lynx.get('mpv_transitioning', False)
             # Lynx+ step 3. The app publishes its registry's own view
@@ -876,10 +951,21 @@ def poll_status():
                 _srcs.get('showing_picture') if isinstance(_srcs, dict)
                 and 'showing_picture' in _srcs else None)
             state["portable_locator"] = lynx.get('portable_locator', '')
+            state["remote_locator"] = ""
             state["site_locator"] = lynx.get('site_locator', '')
             state["audio_device"] = lynx.get('audio_device', 'hdmi')
             state["audio_device_resolved"] = lynx.get('audio_device_resolved', '')
             state["site_location"] = lynx.get('site_location', '')
+            # The receiver the picture is coming from. This site unless
+            # a Remote Rx is on screen, in which case the branch below
+            # replaces both - reset here every poll so a Remote's name
+            # cannot outlive switching back to a local tuner.
+            state["rx_name"] = state["site_location"]
+            # Portable operation moves the receiver, so the portable
+            # square is where the signal was actually heard. The old
+            # corner said "PORTABLE: <square>"; this keeps that.
+            state["rx_locator"] = (state["portable_locator"]
+                                   or state["site_locator"])
             # End-of-contact map. As with the tri_watch bubble, the
             # backend has already decided whether a card is due - this
             # side only ever checks presence.
@@ -887,6 +973,15 @@ def poll_status():
             state["pathfinder_delay_secs"] = lynx.get('pathfinder_delay_secs', 2.0)
             state["pathfinder_duration_secs"] = lynx.get('pathfinder_duration_secs', 30.0)
             state["pathfinder_placeholder"] = lynx.get('pathfinder_placeholder', True)
+            # Lynx Bar. The overlay has no config of its own, so both
+            # the auto-hide setting and a button press from the
+            # receiver page arrive here, the same way the pathfinder
+            # timings do. Defaults cover an older lynx_app.py that
+            # sends neither.
+            state["lynx_bar_secs"] = lynx.get('lynx_bar_secs', 15)
+            state["lynx_bar_cmd"] = lynx.get('lynx_bar_cmd')
+            state["osd_secs"] = lynx.get('osd_secs', 0)
+            state["osd_cmd"] = lynx.get('osd_cmd')
             state["squeak"] = lynx.get('squeak')
             # tri_watch's "someone else wants in" notification - the
             # backend already handles its own expiry (get_notification()
@@ -935,6 +1030,9 @@ def poll_status():
             state["mpv_running_for_rf"] = True
             state["callsign"] = rem.get('callsign', '')
             state["callsign_name"] = rem.get('callsign_name', '')
+            state["callsign_locator"] = rem.get('callsign_locator', '')
+            state["rx_name"] = rem.get('name') or ""
+            state["rx_locator"] = rem.get('locator') or ""
             state["frequency"] = rem.get('frequency', '')
             # A Slave reports what it is tuned to. Any converter
             # at its end is its business, and inventing a downlink
@@ -957,9 +1055,55 @@ def poll_status():
             # design. Blank when the Slave has not reported one:
             # the line is then dropped, which beats confidently
             # showing somewhere else.
-            state["portable_locator"] = rem.get('locator', '')
-            if rem.get('symbol_rate'):
-                state["sr_ks"] = rem['symbol_rate']
+            #
+            # Its own line, "REMOTE: JO01IF" (21 Nov 2026). It used the
+            # portable line, so watching the Lenham Remote Rx said
+            # "PORTABLE: JO01IF", as if this receiver had been taken out
+            # portable, with GNSS off and no portable locator set.
+            state["portable_locator"] = ""
+            state["remote_locator"] = rem.get('locator', '')
+            # What the second tuning figure IS depends on the tuner at
+            # the far end: a Minitiouner measures a symbol rate, and a
+            # Knucker is tuned to a bandwidth and measures no symbol
+            # rate at all.
+            #
+            # Assigned unconditionally. It used to be assigned only when
+            # the Slave reported a symbol rate, to avoid blanking a good
+            # reading - but for a Knucker, which never reports one, that
+            # left the LOCAL tuner's figure standing: the OSD showed a
+            # Knucker on 436 MHz at "1000 kS/s", a number belonging to a
+            # different receiver in a different box. Exactly the fault
+            # the tagged status format exists to prevent, arriving by
+            # another route. A blank figure is dropped from the line; a
+            # wrong one is read out by whoever is watching.
+            if rem.get('tuner') == 'knucker':
+                state["sr_ks"] = rem.get('bandwidth', '')
+                state["sr_units"] = "kHz"
+                state["snr"] = rem.get('snr', '')
+                # The same table the HDHomeRun fills, because these are
+                # the same measurements: one set of fields, one piece of
+                # drawing code, no second implementation to drift.
+                #
+                # SSI and SQI are 0-100 from the tuner, exactly as the
+                # HDHomeRun's ss and snq are. No dvbt_seq: a Knucker has
+                # no equivalent, and its PER is not one - PER rises as
+                # things get worse and SEQ falls, so putting one in the
+                # other's field would read backwards.
+                state["dvbt_metrics"] = True
+                state["dvbt_locked"] = bool(rem.get('locked'))
+                state["dvbt_level"] = rem.get('ssi', '')
+                state["dvbt_snq"] = rem.get('sqi', '')
+                state["dvbt_seq"] = ''
+                state["dvbt_snr"] = rem.get('snr', '')
+            else:
+                state["sr_ks"] = rem.get('symbol_rate', '')
+                state["sr_units"] = "kS/s"
+                state["snr"] = ""
+                # A Minitiouner Remote Rx is DVB-S2 and fills the
+                # mer/margin fields instead. Cleared so a Knucker
+                # watched a moment ago cannot leave its percentages
+                # under a DVB-S2 receiver's panel.
+                state["dvbt_metrics"] = False
             # Two local tuners' worth of state, describing hardware
             # that is not the source. Left set, it would draw a
             # diversity row or a tri_watch indicator over a Slave.
@@ -969,6 +1113,647 @@ def poll_status():
             state["locked_via"] = "a"
 
         time.sleep(POLL_SECS)
+
+
+def _dvbt_standard(mode_name, locked=True):
+    """"DVB-T2 8 MHz", "ATSC 3.0 6 MHz" - what an operator would say,
+    from the HDHomeRun's lock mode (t8dvbt2, atsc3, 8vsb). The standard
+    only once locked, as the old corner did: before that, the tuner has
+    not decided what it is receiving."""
+    mode_name = mode_name or ""
+    if not mode_name or mode_name == "none":   # the device, unlocked
+        return ""
+    if mode_name == "atsc3":
+        std, bw = "ATSC 3.0", "6 MHz"
+    elif mode_name == "8vsb":
+        std, bw = "ATSC 1.0", "6 MHz"
+    elif len(mode_name) > 1 and mode_name[1].isdigit():
+        bw = "%s MHz" % mode_name[1]
+        std = "DVB-T2" if mode_name.endswith("dvbt2") else "DVB-T"
+    else:
+        std, bw = mode_name, ""
+    return " ".join(x for x in ((std if locked else ""), bw) if x)
+
+
+def _source_view(state):
+    """The state as the Lynx graphics should read it.
+
+    Unchanged except in DVB-T/ATSC mode, where the HDHomeRun's figures
+    are put under the shared names the bar, the chip and the corner
+    boxes read. Without this they read the PICOTUNER's fields - its
+    frequency, symbol rate, mode, MER and lock - over an HDHomeRun
+    picture, because those are what "frequency", "mer" and "locked"
+    hold. One translation, so all three agree and none can drift.
+    """
+    if state.get("mode") == "stream":
+        # "locked" is the Picotuner's, which a stream does not use - it
+        # plays with the tuner off. A stream on screen is the stream
+        # received, as far as the graphics are concerned: without this
+        # a stream never counted as a new station, so the Lynx Bar only
+        # showed one if it happened to be up already.
+        v = dict(state)
+        v["locked"] = True
+        # "codec" is the Picotuner's, from its last RF station: every
+        # BATC stream came up as H265 (1 Dec 2026). A stream's own are
+        # in the stream fields.
+        v["codec"] = None
+        v["audio_codec"] = None
+        # Nor is any callsign a stream's: the Picotuner's and the
+        # HDHomeRun's are their last stations', and the HDHomeRun's put
+        # "VK3RTV2" over Rob VK3IE's VK3RGL-2 stream (3 Dec 2026). The
+        # stream's own name is what names it.
+        v.update({"callsign": "", "hdhr_callsign": "",
+                  "callsign_name": "", "callsign_locator": ""})
+        return v
+    if state.get("mode") != "dvbt":
+        v = dict(state)
+        # The HDHomeRun's callsign belongs to DVB-T mode only; on an RF
+        # receiver searching it stood in for the missing callsign.
+        v["hdhr_callsign"] = ""
+        # lynx_app.py keeps the name of the last stream played - and
+        # choosing a Remote Rx plays one, named after it - long after
+        # the stream has gone. Outside stream mode it names nothing on
+        # screen, and as a fallback for the callsign it put "Lenham
+        # Remote Rx" on a local tuner's searching box.
+        v["stream_name"] = ""
+        return v
+    v = dict(state)
+    locked = bool(state.get("dvbt_locked"))
+    call = (state.get("hdhr_callsign") or "").strip()
+    hz = state.get("hdhr_frequency_hz")
+    try:
+        mhz = float(hz) / 1e6 if hz else None
+    except (TypeError, ValueError):
+        mhz = None
+    v.update({
+        "locked": locked,
+        # A broadcast multiplex has no callsign - lynx_app.py refuses to
+        # call "BBC ONE Lon HD" one - so its service name stands in, as
+        # it did in the old corner.
+        # Only while locked: searching, the last channel's name would
+        # describe a station that is not there.
+        "callsign": call or ((state.get("hdhr_service_name") or "").strip()
+                             if locked else ""),
+        # The last stream's name - a Remote Rx's, say - is no fallback
+        # for a DVB-T/ATSC callsign (1 Dec 2026: "Lenham" on an ATSC
+        # tune with no signal).
+        "stream_name": "",
+        "hdhr_callsign": "",
+        "callsign_name": (state.get("hdhr_callsign_name") or "") if call else "",
+        "callsign_locator": (state.get("hdhr_callsign_locator") or "") if call else "",
+        "frequency": mhz, "downlink_frequency": None,
+        "sr_ks": None,
+        # What it is locked to; searching, what it was tuned to - the
+        # device's own lock mode reads "none" by then.
+        "modcod": _dvbt_standard(
+            (state.get("hdhr_lock_mode") if locked else "")
+            or state.get("hdhr_tuned_mode")
+            or state.get("hdhr_lock_mode"), locked) or None,
+        "mer": None, "margin": None, "diversity_enabled": False,
+        # The codecs come from what mpv is decoding, which the poll puts
+        # in the stream fields for dvbt as well - and keeps from the last
+        # source, so they count only while locked.
+        "codec": None, "audio_codec": None,
+        "stream_video_codec": state.get("stream_video_codec") if locked else "",
+        "stream_audio_codec": state.get("stream_audio_codec") if locked else "",
+        "dvbt_view": True,
+    })
+    return v
+
+
+def _video_label(vin):
+    """ "1080p50", "576i25", "2160p50": the incoming picture, the way
+    the receiver page's IN badge and Lynx for Enigma2 and Apple TV write
+    it. "" when nothing is being decoded."""
+    if not isinstance(vin, dict):
+        return ""
+    try:
+        h = int(vin.get("height") or 0)
+    except (TypeError, ValueError):
+        return ""
+    if h <= 0:
+        return ""
+    label = "%d%s" % (h, "i" if vin.get("interlaced") else "p")
+    try:
+        fps = float(vin.get("fps") or 0)
+    except (TypeError, ValueError):
+        fps = 0
+    if fps > 0:
+        label += ("%d" % round(fps)) if abs(fps - round(fps)) < 0.01 \
+            else ("%.2f" % fps)
+    # No HDR mark: the receiver page's IN badge carries it, and on the
+    # bar the four characters push the widest diversity row off the end.
+    return label
+
+
+def _codec_name(name):
+    """mpv's video-format, as the bar writes codecs: HEVC is H265."""
+    name = str(name or "").upper().replace(".", "")
+    return {"HEVC": "H265", "AVC": "H264", "AVC1": "H264",
+            "MPEG2VIDEO": "MPEG2"}.get(name, name)
+
+
+def _bar_cells(state):
+    """What goes in the bar, as (label, value, dim) tuples.
+
+    Built from state rather than inline in the drawing code, so the
+    layout code stays about layout and the preview harness can render
+    every variant without a running receiver.
+
+    Diversity keeps its split, as the corner OSD always has: two tuners
+    means two columns, not an average. An average of two tuners is a
+    number describing nothing. Each column carries that tuner's MER and
+    margin as a pair, again following the corner OSD - four separate
+    columns will not fit across the bar.
+    """
+    state = _source_view(state)
+    locked = bool(state.get("locked"))
+    cells = []
+    if state.get("mode") == "stream":
+        cells.append(("SOURCE", state.get("stream_name") or "stream", False))
+        if state.get("stream_protocol"):
+            cells.append(("LINK", str(state["stream_protocol"]).upper(), False))
+        rate = state.get("stream_bitrate_kbps")
+        if rate:
+            cells.append(("RATE", "%.2f Mb/s" % (float(rate) / 1000.0), False))
+    else:
+        freq = _on_air_mhz(state)
+        if freq:
+            cells.append(("FREQUENCY", freq, not locked))
+        sr = state.get("sr_ks")
+        if sr:
+            cells.append(("SYMBOL RATE",
+                          "%s %s" % (sr, state.get("sr_units") or "kS/s"),
+                          not locked))
+        if state.get("modcod"):
+            cells.append(("MODE", str(state["modcod"]), not locked))
+        if state.get("dvbt_view") and locked:
+            # The multiplex's rate - DVB-T has no symbol rate to show.
+            try:
+                bps = float(state.get("hdhr_bitrate_bps") or 0)
+            except (TypeError, ValueError):
+                bps = 0
+            if bps > 0:
+                cells.append(("RATE", "%.1f Mb/s" % (bps / 1e6), False))
+    codec = state.get("codec") or state.get("stream_video_codec")
+    # The incoming picture, asked for by Ian (1 Dec 2026), shares the
+    # codec's column: "1080p50 H265". A column of its own does not fit
+    # a diversity row. The audio codec gives way for it - the picture is
+    # the thing being judged. Only while locked: mpv's last frame lingers
+    # after a signal goes, and its size would describe a picture that is
+    # no longer arriving.
+    res = _video_label(state.get("video_in")) if locked else ""
+    if res:
+        # What mpv is actually decoding beats what anything announced.
+        decoded = _codec_name((state.get("video_in") or {}).get("codec"))
+        codec = decoded or codec
+        cells.append(("VIDEO", ("%s %s" % (res, codec)) if codec else res,
+                      False))
+    elif codec:
+        audio = state.get("audio_codec") or state.get("stream_audio_codec")
+        cells.append(("CODEC", "%s/%s" % (codec, audio) if audio else str(codec),
+                      not locked))
+
+    if state.get("diversity_enabled"):
+        # MER and margin together per tuner, which is how the corner
+        # OSD has always written a diversity pair ("A: MER/D 23.4/17.0
+        # dB"). Four separate columns would not fit, and dropping
+        # margin - which is what this did at first - loses the single
+        # most actionable number on the screen in the one mode where
+        # there are two of it.
+        #
+        # The units live in the label rather than on each value. That
+        # is not cosmetic: with " dB" on both numbers the row runs 11px
+        # past the end of the bar and the gap between columns hits its
+        # floor, so the whole row goes tight to buy nothing. In the
+        # label it costs no width at all.
+        for suffix, name in (("_a", "A   MER/D   dB"),
+                             ("_b", "B   MER/D   dB")):
+            mer = state.get("mer" + suffix)
+            mar = state.get("margin" + suffix)
+            up = bool(state.get("locked" + suffix))
+            # No spaces around the slash: that is how the corner OSD
+            # writes it, and at 29px each space costs 17px of column.
+            # With them, a broadcast symbol rate in diversity leaves
+            # under 2px of slack across the whole row.
+            if mer and mar:
+                value = "%.1f/%.1f" % (float(mer), float(mar))
+            elif mer:
+                value = "%.1f/\u2014" % float(mer)
+            else:
+                value = "\u2014"
+            cells.append((name, value, not up))
+    elif state.get("dvbt_view"):
+        # SNQ and SEQ where an RF receiver has MER and margin: SNQ is
+        # the demodulator's view before error correction, SEQ how well
+        # the FEC is coping - it sits at 100 until it starts to struggle.
+        for label, key in (("SNQ", "dvbt_snq"), ("SEQ", "dvbt_seq")):
+            try:
+                val = float(state.get(key))
+            except (TypeError, ValueError):
+                continue
+            if locked:
+                cells.append((label, "%.0f %%" % val, False))
+    elif state.get("mer"):
+        cells.append(("MER", "%.1f dB" % float(state["mer"]), not locked))
+        if state.get("margin"):
+            cells.append(("MARGIN", "%.1f dB" % float(state["margin"]),
+                          not locked))
+    return cells
+
+
+CHIP_W, CHIP_H = 236, 100      # the callsign chip, bar and corner alike
+
+# The Lynx graphics - bar, corner boxes, PPM, magic eye - are laid out
+# in a fixed 1920 x 1080 space and scaled to the real screen. They used
+# to be drawn in raw pixels, which on a 720p screen (G8KOE's) made them
+# half as large again relative to the picture and pushed the Lynx Bar's
+# columns off its right-hand end: MER ran into the magic eye and margin
+# off the screen. On 1080p nothing changes; on 4K they stop being half
+# size.
+UI_W, UI_H = 1920.0, 1080.0
+# How large the graphics are, as a share of their full layout size,
+# chosen on a 4K screen and then adopted for 1080p too: 0.75 of the
+# layout from 1080p upwards. Screens of 720 lines or fewer keep the
+# full layout size, because they tend to be small physical screens
+# where smaller graphics would stop being readable. In between, the
+# share moves smoothly from one to the other, so no screen size sits
+# on a jump.
+UI_SIZE = 0.75
+UI_FULL_SIZE_LINES = 720.0
+
+
+def _ui_space(width, height):
+    """(scale, virtual width, virtual height) for a real screen size.
+
+    The scale is the screen's ratio to 1920 x 1080 times the share in
+    UI_SIZE - so 0.75 on 1080p, 1.5 on 4K, and on 720p the full 0.667
+    that fits the layout exactly.
+
+    The SMALLER ratio, so the 1920-wide layout always fits across:
+    a 16:9 screen gets exactly 1920 x 1080, a squarer one (4:3, 5:4)
+    gets the full width and some extra height at the bottom - the bar
+    and the meters follow the bottom edge, so they stay where they
+    belong."""
+    r = min(width / UI_W, height / UI_H)
+    if r <= 0:
+        return 1.0, float(width), float(height)
+    lines = r * UI_H                    # the screen's size in 16:9 terms
+    if lines <= UI_FULL_SIZE_LINES:
+        share = 1.0
+    elif lines >= UI_H:
+        share = UI_SIZE
+    else:
+        t = (lines - UI_FULL_SIZE_LINES) / (UI_H - UI_FULL_SIZE_LINES)
+        share = 1.0 + (UI_SIZE - 1.0) * t
+    k = r * share
+    return k, width / k, height / k
+CORNER_MARGIN = 40              # from the screen edge; clear of overscan
+
+
+def _on_air_mhz(state):
+    """"438.021 MHz", or "" if unknown.
+
+    The on-air frequency where a converter is in use, the tuner's own
+    otherwise. The bar used to show the IF unconditionally, so a QO-100
+    or up-converter setup put the wrong number on the screen; the old
+    top-left corner already preferred the downlink and was right.
+    """
+    f = state.get("downlink_frequency") or state.get("frequency")
+    try:
+        return "%.3f MHz" % float(f) if f not in ("", None) else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def _fit_name_loc(cr, name, loc, size, room):
+    """"Name · LOCATOR", shortened to `room` by measurement. The NAME
+    gives way, never the locator: a square is the thing you point an
+    aerial at, and "Paddlesworth Remot..." with no locator after it is
+    a name with the useful half gone."""
+    name, loc = (name or "").strip(), (loc or "").strip()
+    cr.set_font_size(size)
+
+    def join(n):
+        return " \u00b7 ".join(b for b in (n, loc) if b)
+
+    text = join(name)
+    if cr.text_extents(text).width <= room:
+        return text
+    while name:
+        name = name[:-1].rstrip()
+        text = join(name + "\u2026" if name else "")
+        if cr.text_extents(text).width <= room:
+            return text
+    while text and cr.text_extents(text).width > room:
+        text = text[:-1]
+    return text
+
+
+def render_callsign_chip(cr, ov, state, cx0, cy0, panel=True):
+    """The navy callsign chip, CHIP_W x CHIP_H, top-left at (cx0, cy0).
+
+    ONE function for the bar and the corner box, so the two can never
+    drift apart - the corner box is meant to read as the bar's chip
+    having been lifted off it, and a copy would stop meaning that the
+    first time one of them was touched.
+
+        G8YTZ
+        Justin · JO01AJ      the station: QRZ name and its own square
+        Lenham · JO01KG      where it was heard, in Pathfinder amber
+    """
+    state = _source_view(state)
+    locked = bool(state.get("locked"))
+    call = (state.get("callsign") or state.get("hdhr_callsign")
+            or state.get("stream_name")
+            or ("SEARCHING" if not locked else "\u2014"))
+    # The navy panel belongs to the bar, where it marks the chip out
+    # from the columns beside it. A corner box IS the chip, so there it
+    # sits straight on the box's own tint - panel=False.
+    if panel:
+        cr.set_source_rgba(*ov.BAR_HEAD)
+        ov._rounded_rect_path(cr, cx0, cy0, CHIP_W, CHIP_H, 13)
+        cr.fill()
+    cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL,
+                        cairo.FONT_WEIGHT_BOLD)
+    mid = cx0 + CHIP_W / 2.0
+    room = CHIP_W - 18
+    # A callsign fits at 34px. A DVB-T service name ("BBC ONE Lon HD")
+    # often does not, so it is set smaller rather than cut off - and
+    # cut only if even 20px will not hold it.
+    call_sz = 34.0
+    cr.set_font_size(call_sz)
+    w = cr.text_extents(call).x_advance
+    if w > room:
+        call_sz = max(20.0, call_sz * room / w * 0.97)
+        cr.set_font_size(call_sz)
+        while len(call) > 1 and cr.text_extents(call).x_advance > room:
+            call = call[:-1]
+    ov.draw_text(cr, mid, cy0 + 36 - (34 - call_sz) / 3.0, call,
+                 size=call_sz, align="center",
+                 colour=ov.BAR_VALUE if locked else ov.BAR_DIM)
+    station = _fit_name_loc(cr, state.get("callsign_name"),
+                            state.get("callsign_locator"), 18, room)
+    if station:
+        ov.draw_text(cr, mid, cy0 + 64, station, size=18, align="center",
+                     colour=ov.BAR_LABEL)
+    if state.get("mode") == "stream":
+        # A stream is not heard at a receiving site; it arrives over a
+        # link. Saying the receiver's own site here would read as the
+        # station having been received off air there.
+        proto = str(state.get("stream_protocol") or "").upper()
+        rx = _fit_name_loc(cr, (proto + " stream") if proto else "Stream",
+                           "", 15, room)
+    else:
+        rx = _fit_name_loc(cr, state.get("rx_name"), state.get("rx_locator"),
+                           15, room)
+    if rx:
+        ov.draw_text(cr, mid, cy0 + 89, rx, size=15, align="center",
+                     colour=ov.BAR_RX)
+
+
+def _lynx_box(cr, ov, x, y, w, h, radius=16):
+    """The backing every Lynx box shares - the bar and both corner
+    boxes - so they always agree: shadow, dark fill, edge.
+
+    The fill is see-through (BAR_FILL), so the shadow is drawn only
+    where it falls OUTSIDE the box. A whole shadow under a translucent
+    fill shows through it as a darker offset patch, and the box reads
+    as two-tone rather than as one pane of tinted glass.
+    """
+    # Both outlines into ONE path, then fill even-odd so only the strip
+    # between them is painted. The box outline is captured and appended
+    # rather than traced second, because _rounded_rect_path() starts
+    # with new_path(): tracing it twice in a row keeps only the second
+    # outline, and that filled the whole box with 45% black - on the
+    # television, though not in a preview that used its own copy of
+    # the helper.
+    ov._rounded_rect_path(cr, x, y, w, h, radius)
+    box = cr.copy_path()
+    ov._rounded_rect_path(cr, x + 3, y + 5, w, h, radius)
+    cr.append_path(box)
+    cr.save()
+    cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+    cr.set_source_rgba(0, 0, 0, 0.45)
+    cr.fill()
+    cr.restore()
+    cr.set_source_rgba(*ov.BAR_FILL)
+    ov._rounded_rect_path(cr, x, y, w, h, radius)
+    cr.fill()
+    cr.set_source_rgba(*ov.BAR_EDGE)
+    cr.set_line_width(1.5)
+    ov._rounded_rect_path(cr, x, y, w, h, radius)
+    cr.stroke()
+
+
+def _corner_numbers(state):
+    """What the right-hand corner box says: (frequency, lines, dim).
+
+    lines are (label, value, dim). One MER/D line for a single tuner;
+    one per antenna, A and B, in diversity - a dead antenna keeps its
+    line as a dimmed dash, because its absence is the information. A
+    Knucker Remote has no MER or margin, so it gets the DVB-T figures
+    the old corner showed for it instead.
+    """
+    locked = bool(state.get("locked"))
+
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    # Read through the view, so "locked" is the source's own: a stream
+    # was dimmed by the Picotuner's lock, which is never set while a
+    # stream plays (1 Dec 2026), and DVB-T by the wrong tuner's.
+    state = _source_view(state)
+    locked = bool(state.get("locked"))
+    if state.get("dvbt_view"):
+        # The frequency, then the standard and SNQ/SEQ - the pair that
+        # sits where an RF receiver's MER/D does.
+        lines = []
+        if state.get("modcod"):
+            lines.append(("MODE", str(state["modcod"]), not locked))
+        snq, seq = num(state.get("dvbt_snq")), num(state.get("dvbt_seq"))
+        if locked and snq is not None:
+            lines.append(("SNQ/SEQ", "%.0f/%.0f %%" % (snq, seq or 0), False))
+        return (_on_air_mhz(state) or "--", lines, not locked)
+
+    if state.get("mode") == "stream":
+        # A stream has no frequency and no MER. Its rate takes the
+        # frequency's place, and the link and codecs - what the old
+        # top-left corner showed for a stream - take the two lines.
+        rate = num(state.get("stream_bitrate_kbps"))
+        big = ("%.2f Mb/s" % (rate / 1000.0)) if rate else \
+            (str(state.get("stream_protocol") or "STREAM").upper())
+        lines = []
+        if state.get("stream_protocol"):
+            lines.append(("LINK", str(state["stream_protocol"]).upper(), False))
+        codecs = [str(c).upper() for c in (state.get("stream_video_codec"),
+                                           state.get("stream_audio_codec")) if c]
+        if codecs:
+            lines.append(("CODEC", "/".join(codecs), False))
+        return (big, lines, not locked)
+
+    lines = []
+    if state.get("diversity_enabled"):
+        for sfx, label in (("_a", "A"), ("_b", "B")):
+            up = bool(state.get("locked" + sfx))
+            mer, mar = num(state.get("mer" + sfx)), num(state.get("margin" + sfx))
+            if up and mer is not None and mar is not None:
+                lines.append((label, "%.1f/%.1f dB" % (mer, mar), False))
+            elif up and mer is not None:
+                lines.append((label, "%.1f dB" % mer, False))
+            else:
+                lines.append((label, "\u2014", True))
+    else:
+        mer, mar = num(state.get("mer")), num(state.get("margin"))
+        if mer is not None and mar is not None:
+            lines.append(("MER/D", "%.1f/%.1f dB" % (mer, mar), not locked))
+        elif locked and state.get("dvbt_metrics"):
+            for label, key, fmt in (("SNR", "dvbt_snr", "%.1f dB"),
+                                    ("SNQ", "dvbt_snq", "%.0f%%")):
+                v = num(state.get(key))
+                if v is not None:
+                    lines.append((label, fmt % v, False))
+    return (_on_air_mhz(state) or "--", lines, not locked)
+
+
+def render_corner_boxes(cr, width, height, state, ov):
+    """The two top corners while the Lynx Bar is down: the bar's
+    callsign chip top left, and a compact box top right with the
+    frequency and MER/D, one line per antenna in diversity.
+
+    Outside the overlay class for the same reason render_lynx_bar is:
+    it can be rendered to a PNG and looked at before anyone walks next
+    door to a television.
+    """
+    cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL,
+                        cairo.FONT_WEIGHT_BOLD)
+    # No padding and no navy panel: the box is exactly the chip's area,
+    # so it takes no more of the picture than the text needs. The chip's
+    # own text already sits 9px in from its edges.
+    m = CORNER_MARGIN
+    box_w = CHIP_W
+
+    # Left: the chip's content, as it sits in the bar.
+    _lynx_box(cr, ov, m, m, CHIP_W, CHIP_H, radius=13)
+    render_callsign_chip(cr, ov, state, m, m, panel=False)
+
+    # Right: the same size as the left, so the two corners read as a
+    # matched pair. The content is centred in it: three lines use the
+    # chip's own three baselines, so frequency sits level with the
+    # callsign; fewer lines move down to the middle.
+    freq, lines, dim = _corner_numbers(state)
+    x = width - m - box_w
+    _lynx_box(cr, ov, x, m, CHIP_W, CHIP_H, radius=13)
+    cx0, cy0 = x, m
+    mid = cx0 + CHIP_W / 2.0
+    line_sz = 18
+    if len(lines) >= 2:
+        freq_y, line_ys = 36, (64, 89)
+    elif lines:
+        freq_y, line_ys = 44, (78,)
+    else:
+        freq_y, line_ys = 58, ()
+    ov.draw_text(cr, mid, cy0 + freq_y, freq, size=26, align="center",
+                 colour=ov.BAR_DIM if dim else ov.BAR_VALUE)
+    lines = lines[:len(line_ys)]
+    if not lines:
+        return
+    # One left edge for every line, set by the widest, so A and B read
+    # as a column even when one of them is only a dash.
+    # Smaller rather than over the edge: "MODE  DVB-T2 8 MHz" is wider
+    # than any MER/D line, and a box is the chip's width, no more.
+    while True:
+        cr.set_font_size(line_sz)
+        label_w = max(cr.text_extents(l + "  ").x_advance for l, _v, _d in lines)
+        value_w = max(cr.text_extents(v).width for _l, v, _d in lines)
+        if label_w + value_w <= CHIP_W - 18 or line_sz <= 12:
+            break
+        line_sz -= 1
+    x0 = mid - (label_w + value_w) / 2.0
+    for (label, value, ldim), ly in zip(lines, line_ys):
+        ov.draw_text(cr, x0, cy0 + ly, label, size=line_sz, colour=ov.BAR_LABEL)
+        ov.draw_text(cr, x0 + label_w, cy0 + ly, value, size=line_sz,
+                     colour=ov.BAR_DIM if (dim or ldim) else ov.BAR_VALUE)
+
+def render_lynx_bar(cr, width, height, state, progress, ov):
+    """Draw the Lynx Bar at `progress` (0 hidden, 1 fully up).
+
+    Outside the overlay class on purpose: it takes everything it needs
+    as arguments, so it can be rendered to a PNG off-screen and LOOKED
+    AT. A bar only ever seen on a television in another room, after a
+    deploy, is a bar designed by guesswork.
+    """
+    # Its design width, centred - never stretched to fill a wider
+    # screen. Stretched, its columns (whose gaps are capped, so a
+    # sparse bar does not fling two cells to opposite edges) could not
+    # follow, and on a 4K or ultrawide screen all the text bunched up
+    # at the left-hand end.
+    bar_w = max(420, min(width, UI_W) - 2 * ov.LYNX_BAR_SIDE_GAP)
+    bar_h = ov.LYNX_BAR_HEIGHT
+    x = (width - bar_w) / 2.0
+    # Below the bottom edge at 0, in place at 1. The Apple TV's pops up
+    # from off-screen rather than fading in on the spot, and the travel
+    # is what makes it read as arriving.
+    y_up = height - ov.LYNX_BAR_BOTTOM_GAP - bar_h
+    y = y_up + (1.0 - progress) * (bar_h + ov.LYNX_BAR_BOTTOM_GAP)
+
+    cr.push_group()
+
+    _lynx_box(cr, ov, x, y, bar_w, bar_h, ov.LYNX_BAR_RADIUS)
+
+    # The callsign in a navy chip at the left, echoing the panel
+    # headers on the web pages: the one element that makes this read as
+    # Lynx rather than as a generic infobar.
+    chip_w, chip_m = 236, 14
+    render_callsign_chip(cr, ov, state, x + chip_m, y + chip_m)
+
+    # The rest as label-over-value columns: the pairing the web panels
+    # use, turned on its side because a bar is wide and shallow.
+    cells = _bar_cells(state)
+    if cells:
+        first = x + chip_m + chip_w + 32
+        avail = (x + bar_w - 26) - first
+        # MEASURED, not evenly stepped. Even steps put every column the
+        # same distance apart regardless of how wide its contents are,
+        # so "438.021 MHz" ran straight into the symbol rate beside it
+        # while the right-hand end of the bar sat empty. Each column
+        # gets the width of its widest line, and the slack is shared
+        # out between them as equal gaps.
+        natural = []
+        for label, value, _dim in cells:
+            cr.set_font_size(15)
+            lw = cr.text_extents(label).width
+            cr.set_font_size(29)
+            vw = cr.text_extents(str(value)).width
+            natural.append(max(lw, vw))
+        total = sum(natural)
+        gaps = max(1, len(cells) - 1)
+        # A floor on the gap so columns never actually touch, even when
+        # the contents are too wide for the bar; they are allowed to run
+        # narrow rather than overlap, which at least stays readable.
+        # Capped as well as floored. Without a cap, a searching tuner
+        # with only two things to say put FREQUENCY against the left
+        # edge and SYMBOL RATE against the right, with a yard of
+        # nothing between them - which reads as a broken layout rather
+        # than a quiet moment. Capped, sparse states group tidily to
+        # the left and the bar simply has room to spare.
+        gap = min(96.0, max(26.0, (avail - total) / gaps)) \
+            if len(cells) > 1 else 0.0
+        cx = first
+        for (label, value, dim), w in zip(cells, natural):
+            ov.draw_text(cr, cx, y + 52, label, size=15, colour=ov.BAR_LABEL)
+            ov.draw_text(cr, cx, y + 92, str(value), size=29,
+                         colour=ov.BAR_DIM if dim else ov.BAR_VALUE)
+            cx += w + gap
+
+    cr.pop_group_to_source()
+    # Fades as it travels, so the first frames do not flash at full
+    # strength while still half off-screen.
+    cr.paint_with_alpha(0.25 + 0.75 * progress)
+
 
 
 class LynxOverlay(Gtk.Window):
@@ -1130,7 +1915,7 @@ class LynxOverlay(Gtk.Window):
         else:
             genuinely_locked = ((state["locked"] and state["mpv_running_for_rf"])
                                 or state["mode"] == "stream"
-                                or (state["mode"] == "dvbt" and state["hdhr_locked"]))
+                                or (state["mode"] == "dvbt" and state["dvbt_locked"]))
         showing_picture = genuinely_locked and not mpv_transitioning
 
         # Auto-Squeak is drawn BEFORE the showing_picture branch and
@@ -1317,15 +2102,410 @@ class LynxOverlay(Gtk.Window):
                   "osd_hidden=%s" % _why + (f" cover_age={transition_age:.1f}s" if mpv_transitioning else ""),
                   flush=True)
 
+        # The Lynx Bar stands in for the TEXT zones while it is up, and
+        # only for those. The PPM meter and the magic eye are
+        # continuous instruments - watching them is the whole point -
+        # so they are never suppressed, and the bar is sized to span
+        # the gap between them rather than cover them.
+        # Moved here from the old DVB-T corner drawing, which set it as a
+        # side effect: mpv IS playing an HDHomeRun source. Here it is set
+        # whatever the corners draw - and whether the display is hidden,
+        # which since the Screen timeout meant that code did not run.
+        if state.get("mode") == "dvbt":
+            state["mpv_running_for_rf"] = True
+        self.apply_lynx_bar_command()
+        self.apply_osd_command()
+        self.update_lynx_bar()
+        self.update_osd()
+        bar_up = False
         if not showing_map:
-            self.draw_top_right(cr, width, height)
-            self.draw_top_left(cr, width, height)
-            self.draw_bottom_left(cr, width, height)
-            self.draw_bottom_right(cr, width, height)
+            # The Lynx graphics draw in the 1920 x 1080 layout space,
+            # scaled to the real screen - see _ui_space(). The old text
+            # corners for DVB-T2 and streams are left exactly as they
+            # were, in real pixels.
+            k, vw, vh = _ui_space(width, height)
+            cr.save()
+            cr.scale(k, k)
+            bar_up = self.draw_lynx_bar(cr, vw, vh)
+            cr.restore()
+            # The rest of the display fades as ONE layer, drawn into a
+            # group and painted at its alpha, so the corners, the PPM
+            # and the eye go together rather than each at its own rate.
+            osd = self._osd_alpha()
+            if osd > 0.001:
+                faded = osd < 0.999
+                if faded:
+                    cr.push_group()
+                if not bar_up:
+                    if self._corner_boxes_apply():
+                        cr.save()
+                        cr.scale(k, k)
+                        render_corner_boxes(cr, vw, vh, state, self)
+                        cr.restore()
+                    else:
+                        self.draw_top_right(cr, width, height)
+                        self.draw_top_left(cr, width, height)
+                cr.save()
+                cr.scale(k, k)
+                self.draw_bottom_left(cr, vw, vh)
+                self.draw_bottom_right(cr, vw, vh)
+                cr.restore()
+                if faded:
+                    cr.pop_group_to_source()
+                    cr.paint_with_alpha(osd)
         # The tri_watch bubble is NOT suppressed - someone waiting to
         # get in matters more than finishing the card, and it is drawn
         # over the middle-right where the card has no text of its own.
         self.draw_waiting_bubble(cr, width, height)
+
+    # ── The Lynx Bar ────────────────────────────────────────────
+    #
+    # A bar along the bottom, after Enigma2's infobar and the Apple
+    # TV's: it pops up from below the bottom edge when a new
+    # transmission starts, holds for a configurable while, and slides
+    # back down.
+    #
+    # It takes the place of the TEXT zones, not of the meters. The PPM
+    # meter and the magic eye stay exactly where they are in the bottom
+    # corners, and the bar spans the gap between them. They are
+    # continuous instruments and watching them is the point; the text
+    # is reference information that has only ever been on screen
+    # permanently for want of anywhere better to put it.
+    #
+    # Drawn to the family look rather than invented: the deep navy and
+    # slate of the web panels, muted blue-grey labels over green
+    # monospace values, which is what every other Lynx surface does.
+
+    LYNX_BAR_SLIDE_SECS = 0.42      # the Apple TV's is quick; slower reads as sluggish
+    # With the bar set to Off it never rises on its own, but the button
+    # still brings it up - for this long, so it never sticks.
+    LYNX_BAR_ON_DEMAND_SECS = 15.0
+    # The on-screen display (corner boxes, PPM, magic eye) fades rather
+    # than slides: it is spread over the whole picture, and a fade is
+    # the one motion that reads the same in every corner at once.
+    LYNX_OSD_FADE_SECS = 0.6
+    LYNX_OSD_ON_DEMAND_SECS = 15.0
+    LYNX_BAR_HEIGHT = 128
+    LYNX_BAR_BOTTOM_GAP = 38        # clear of the screen edge when up
+    LYNX_BAR_SIDE_GAP = 208         # clear of the PPM meter and the magic eye
+    LYNX_BAR_RADIUS = 20
+
+    # The family palette, taken from the web panels.
+    # 50% opaque (was 93%): a tint rather than a panel, so the bar and
+    # the boxes sit over the picture instead of covering it. Readability
+    # comes from the text's own drop shadow, not from the fill. The navy
+    # callsign chip stays nearly solid - it carries the text that
+    # matters most, and it is what makes the family read as Lynx.
+    BAR_FILL = (0.047, 0.078, 0.145, 0.50)      # panel body navy
+    BAR_HEAD = (0.059, 0.204, 0.376, 0.96)      # #0f3460
+    BAR_EDGE = (0.227, 0.290, 0.388, 0.85)      # #3a4a63
+    BAR_LABEL = (0.659, 0.710, 0.780)           # #a8b5c7
+    BAR_VALUE = (0.0, 1.0, 0.25)                # the overlay's green
+    BAR_DIM = (0.45, 0.52, 0.60)                # a tuner with no lock
+    BAR_RX = (1.000, 0.647, 0.157)              # Pathfinder's receiving-site amber
+
+    def _bar_hold_secs(self):
+        """How long it stays up once risen. 0 means permanently, which
+        is a fair choice for somebody watching a repeater's input
+        rather than a programme. Negative means Off: it never rises on
+        its own, for somebody who wants a clean picture at home."""
+        try:
+            v = float(state.get("lynx_bar_secs", 15))
+        except (TypeError, ValueError):
+            return 15.0
+        if v != v:                      # NaN
+            return 15.0
+        return -1.0 if v < 0 else v
+
+    def _bar_progress(self):
+        """0 hidden, 1 fully up. Eased, so it does not arrive with a
+        jolt, which is what makes a slide look cheap."""
+        shown = getattr(self, "_bar_shown_at", None)
+        if shown is None:
+            return 0.0
+        now = time.monotonic()
+        age = now - shown
+        if age < 0:
+            return 0.0
+        rise = min(1.0, age / self.LYNX_BAR_SLIDE_SECS)
+        hide_at = getattr(self, "_bar_hide_at", None)
+        hold = self._bar_hold_secs()
+        if hold < 0:
+            # Off, but brought up by hand: a fixed stay, never "for ever".
+            hold = self.LYNX_BAR_ON_DEMAND_SECS
+        if hide_at is not None:
+            # Sent away by hand. Beats the auto-hide, including "keep it
+            # up" - somebody pressing the button has said what they want
+            # more recently than the settings page did.
+            fall = 1.0 - max(0.0, min(1.0,
+                                      (now - hide_at) / self.LYNX_BAR_SLIDE_SECS))
+        elif hold <= 0 or getattr(self, "_bar_waiting", False):
+            fall = 1.0                      # kept up: never falls on its own
+        else:
+            falling = age - (self.LYNX_BAR_SLIDE_SECS + hold)
+            fall = 1.0 - max(0.0, min(1.0, falling / self.LYNX_BAR_SLIDE_SECS))
+        if fall <= 0.0:
+            self._bar_shown_at = None       # finished; stop drawing it
+            self._bar_hide_at = None
+            return 0.0
+        t = min(rise, fall)
+        return t * t * (3.0 - 2.0 * t)      # smoothstep
+
+    def _bar_trigger_signature(self):
+        """What counts as "something new to show".
+
+        A different source chosen - a tune, a stream, a Remote Rx -
+        locked or not, so the bar says SEARCHING straight away; then a
+        lock arriving, or the callsign changing under one. A signal
+        dropping and coming back on the same source does not count.
+        """
+        v = _source_view(state)
+        mode = v.get("mode", "rf")
+        if mode not in ("rf", "stream", "dvbt"):
+            return None                 # idle: nothing chosen
+        # Which source is chosen: a new one raises the bar whether or
+        # not anything is received yet, so a tune always says so -
+        # "SEARCHING" until a station arrives, then the station.
+        # The DVB-T channel counts, being exactly what was tuned; the
+        # Picotuner's frequency does not, because it is the measured
+        # carrier and moves under a lock.
+        if mode == "stream":
+            source = ("stream", v.get("stream_name"))
+        elif mode == "dvbt":
+            source = ("dvbt", v.get("hdhr_frequency_hz"))
+        else:
+            source = ("rf", v.get("active_receiver"))
+        if not v.get("locked"):
+            return (source, None)
+        return (source, v.get("callsign") or v.get("hdhr_callsign")
+                or v.get("stream_name") or "?")
+
+    @staticmethod
+    def _is_news(last, sig):
+        """Between two trigger signatures: a new source, or a station
+        arriving on this one. NOT the station going - a fade is not
+        news, and popping up to say SEARCHING through every dropout
+        would be an irritation."""
+        if sig is None or sig == last:
+            return False
+        source, station = sig
+        return (last is None or last[0] != source
+                or (station is not None and station != last[1]))
+
+    def update_lynx_bar(self):
+        """Once per tick, before drawing. Raises the bar when a new
+        transmission appears."""
+        sig = self._bar_trigger_signature()
+        last = getattr(self, "_bar_last_sig", None)
+        self._bar_last_sig = sig
+        hold = self._bar_hold_secs()
+        news = self._is_news(last, sig)
+        if news:
+            self._bar_put_away = False
+        # Nothing received - the idle screen. Justin, 1 Dec 2026: the
+        # bar stays up there, whatever its timeout, until a signal
+        # arrives; the timeout then runs from the arrival.
+        self._bar_waiting = (sig is None or sig[1] is None) and hold >= 0
+        # Off means off: a new station is noted but raises nothing.
+        if hold < 0:
+            return
+        if news or (self._bar_waiting
+                    and not getattr(self, "_bar_put_away", False)
+                    and getattr(self, "_bar_shown_at", None) is None):
+            self._raise_bar()
+
+    def _raise_bar(self):
+        """Up, with its timeout starting now. Already fully up, it stays
+        put rather than dropping to slide in again."""
+        now = time.monotonic()
+        if (getattr(self, "_bar_shown_at", None) is not None
+                and getattr(self, "_bar_hide_at", None) is None
+                and now - self._bar_shown_at >= self.LYNX_BAR_SLIDE_SECS):
+            now -= self.LYNX_BAR_SLIDE_SECS
+        self._bar_shown_at = now
+        self._bar_hide_at = None
+
+    # ── The on-screen display: its own timeout ─────────────────
+    #
+    # Everything that stays on the picture while the bar is down: the
+    # corner boxes (or the old text corners for DVB-T2 and streams),
+    # the PPM meter and the magic eye. Its own setting, separate from
+    # the bar's, because they answer different questions: the bar is
+    # "who's this?", the rest is the instruments - and at home, as
+    # G8KOE put it, all of it can get between you and the station.
+    #
+    #   0   Always (the default - nobody's screen changes unasked)
+    #   N   fade out N seconds after a new station or a button press
+    #  -1   Off: a clean picture, until the button asks for it
+
+    def _osd_hold_secs(self):
+        try:
+            v = float(state.get("osd_secs", 0))
+        except (TypeError, ValueError):
+            return 0.0
+        if v != v:                      # NaN
+            return 0.0
+        return -1.0 if v < 0 else v
+
+    def _osd_alpha(self):
+        """0 gone, 1 fully there; eased either way."""
+        now = time.monotonic()
+        fade = self.LYNX_OSD_FADE_SECS
+        hold = self._osd_hold_secs()
+        shown = getattr(self, "_osd_shown_at", None)
+        hide_at = getattr(self, "_osd_hide_at", None)
+        if hide_at is not None:
+            a = 1.0 - (now - hide_at) / fade
+            if a <= 0.0:
+                self._osd_hide_at = None
+                self._osd_shown_at = None
+                self._osd_dismissed = True
+                return 0.0
+            a = min(1.0, a)
+            return a * a * (3.0 - 2.0 * a)
+        if shown is None:
+            # Never shown, or its time ran out. On "Always" that is the
+            # resting state, so it is up - unless sent away by hand.
+            if hold == 0 and not getattr(self, "_osd_dismissed", False):
+                return 1.0
+            return 0.0
+        age = max(0.0, now - shown)
+        rise = min(1.0, age / fade)
+        if hold == 0:
+            fall = 1.0
+        else:
+            stay = hold if hold > 0 else self.LYNX_OSD_ON_DEMAND_SECS
+            fall = 1.0 - max(0.0, min(1.0, (age - fade - stay) / fade))
+            if fall <= 0.0:
+                self._osd_shown_at = None
+                self._osd_dismissed = True
+                return 0.0
+        t = min(rise, fall)
+        return t * t * (3.0 - 2.0 * t)
+
+    def show_osd(self):
+        """Bring it up, or restart its timer if it is already up -
+        without dipping first, which would read as a flicker."""
+        now = time.monotonic()
+        # Where it is NOW, fading or not: caught half-way out, it comes
+        # back from half-way rather than snapping to nothing first.
+        current = self._osd_alpha()
+        self._osd_hide_at = None
+        self._osd_dismissed = False
+        # Start the rise from where it already is.
+        self._osd_shown_at = now - self.LYNX_OSD_FADE_SECS * current
+
+    def hide_osd(self):
+        a = self._osd_alpha()
+        if a <= 0.0 or getattr(self, "_osd_hide_at", None) is not None:
+            self._osd_dismissed = True
+            return
+        # Fade from where it is, not from full.
+        self._osd_hide_at = time.monotonic() - self.LYNX_OSD_FADE_SECS * (1.0 - a)
+
+    def toggle_osd(self):
+        up = (self._osd_alpha() > 0.001
+              and getattr(self, "_osd_hide_at", None) is None)
+        if up:
+            self.hide_osd()
+        else:
+            self.show_osd()
+
+    def update_osd(self):
+        """A new station brings the display back - unless it is Off,
+        which means a clean picture until somebody asks."""
+        sig = self._bar_trigger_signature()
+        last = getattr(self, "_osd_last_sig", None)
+        self._osd_last_sig = sig
+        if self._is_news(last, sig) and self._osd_hold_secs() >= 0:
+            self.show_osd()
+
+    def apply_osd_command(self):
+        """The Screen button, by the same token scheme as the bar's."""
+        cmd = state.get("osd_cmd") or {}
+        token = cmd.get("token")
+        if token is None or token == getattr(self, "_osd_cmd_token", None):
+            return
+        seen_before = hasattr(self, "_osd_cmd_token")
+        self._osd_cmd_token = token
+        if not seen_before:
+            return
+        {"show": self.show_osd, "hide": self.hide_osd}.get(
+            cmd.get("action"), self.toggle_osd)()
+
+    def _corner_boxes_apply(self):
+        """Whether the top corners are the Lynx boxes or the old text.
+
+        The boxes for an RF receiver - local, diversity or Remote -
+        for idle, for a stream (rate, link and codecs) and for DVB-T
+        and ATSC from the HDHomeRun (frequency, standard, SNQ/SEQ). The
+        old text still for an offline Picotuner and Tri-Watch's
+        two-receiver searching state, each of which has a layout there
+        the boxes do not carry.
+        """
+        if state.get("tri_watch_show_searching_rx2"):
+            return False
+        mode = state.get("mode")
+        # A stream needs no tuner, so it gets the boxes whatever the
+        # Picotuner is doing. Idle - nothing tuned yet - gets them over
+        # the logo screen, the same as an RF receiver searching.
+        if mode in ("stream", "dvbt"):
+            return True             # neither needs the Picotuner
+        return mode in ("rf", "idle") and bool(state.get("online"))
+
+    def show_lynx_bar(self):
+        """Bring it up on demand: the button on the receiver page."""
+        self._bar_put_away = False
+        self._bar_shown_at = time.monotonic()
+        self._bar_hide_at = None
+
+    def hide_lynx_bar(self):
+        """Send it away now, sliding rather than vanishing - the same
+        motion in reverse, so it reads as being dismissed rather than
+        as a glitch."""
+        # Put away by hand on the idle screen, it stays away until
+        # something new arrives rather than bouncing straight back.
+        self._bar_put_away = True
+        if getattr(self, "_bar_shown_at", None) is not None:
+            self._bar_hide_at = time.monotonic()
+
+    def toggle_lynx_bar(self):
+        """What the button does. Up and staying up means put it away;
+        anything else means bring it up."""
+        up = (self._bar_progress() > 0.001
+              and getattr(self, "_bar_hide_at", None) is None)
+        if up:
+            self.hide_lynx_bar()
+        else:
+            self.show_lynx_bar()
+
+    def apply_lynx_bar_command(self):
+        """The receiver page has no way to reach this process, so a
+        press is left in the status payload as a token and picked up on
+        the next poll. Acting on the TOKEN rather than on a flag means a
+        press is never missed and never repeated."""
+        cmd = state.get("lynx_bar_cmd") or {}
+        token = cmd.get("token")
+        if token is None or token == getattr(self, "_bar_cmd_token", None):
+            return
+        seen_before = hasattr(self, "_bar_cmd_token")
+        self._bar_cmd_token = token
+        # The first poll after the overlay starts carries whatever token
+        # the receiver already had. Acting on that would pop the bar up
+        # every time the overlay restarted, for a button nobody pressed.
+        if not seen_before:
+            return
+        {"show": self.show_lynx_bar, "hide": self.hide_lynx_bar}.get(
+            cmd.get("action"), self.toggle_lynx_bar)()
+
+    def draw_lynx_bar(self, cr, width, height):
+        """True if it drew, so the caller knows to suppress the text
+        zones it stands in for."""
+        p = self._bar_progress()
+        if p <= 0.001:
+            return False
+        render_lynx_bar(cr, width, height, state, p, self)
+        return True
 
     def draw_text(self, cr, x, y, text, size=30, align="left", colour=(0.0, 1.0, 0.25)):
         cr.set_font_size(size)
@@ -1456,7 +2636,9 @@ class LynxOverlay(Gtk.Window):
             return False
 
         key = (card.get('callsign'), card.get('locator'),
-               card.get('unlocked_at'), int(width), int(height))
+               card.get('unlocked_at'), int(width), int(height),
+               tuple(sorted((x or {}).get('locator', '')
+                            for x in (card.get('heard_by') or []))))
         if key != getattr(self, '_pf_surface_key', None):
             if getattr(self, '_pf_renderer', None) is None or \
                     self._pf_renderer.home_locator != home.upper():
@@ -1470,7 +2652,8 @@ class LynxOverlay(Gtk.Window):
                     symbol_rate=card.get('symbol_rate'),
                     frequency=card.get('frequency'),
                     site_name=state.get("site_location") or "",
-                    via_qo100=bool(card.get('via_qo100')))
+                    via_qo100=bool(card.get('via_qo100')),
+                    heard_by=card.get('heard_by'))
             except Exception as e:
                 # A map that will not draw must never take the OSD down -
                 # fall back silently to the normal idle screen.
@@ -1609,7 +2792,7 @@ class LynxOverlay(Gtk.Window):
             # are quality readings, so strength needs somewhere to live.
             # The service name goes last, in the callsign's place - on
             # an amateur transmission that is exactly what it is.
-            colour = ((0.0, 1.0, 0.25) if state["hdhr_locked"]
+            colour = ((0.0, 1.0, 0.25) if state["dvbt_locked"]
                       else (0.9, 0.5, 0.1))
             # SNQ/SEQ as a pair, where the DVB-S2 block shows MER/D.
             # SNQ is the closest thing this tuner has to MER: the
@@ -1617,9 +2800,9 @@ class LynxOverlay(Gtk.Window):
             # well the FEC is coping, which behaves like margin - it
             # sits at 100 until the correction starts struggling, and
             # it is the one that warns you a picture is about to break.
-            snq = state.get("hdhr_snq")
-            seq = state.get("hdhr_seq")
-            if state["hdhr_locked"] and snq not in ("", None):
+            snq = state.get("dvbt_snq")
+            seq = state.get("dvbt_seq")
+            if state["dvbt_locked"] and snq not in ("", None):
                 lines.append(f"SNQ/SEQ {float(snq):>4.0f}/{float(seq or 0):>4.0f} %")
             # "Justin - G8YTZ" when QRZ has told us a name, the bare
             # callsign otherwise, and the raw service name when there
@@ -1647,6 +2830,8 @@ class LynxOverlay(Gtk.Window):
             # accident after a portable session ends.
             if state["portable_locator"]:
                 lines.append(f"PORTABLE: {state['portable_locator']}")
+            elif state.get("remote_locator"):
+                lines.append(f"REMOTE: {state['remote_locator']}")
 
             if state["diversity_enabled"]:
                 # Compact per-tuner MER/margin - one row per tuner,
@@ -1661,6 +2846,29 @@ class LynxOverlay(Gtk.Window):
             else:
                 if state["locked"] and state["mer"] and state["margin"]:
                     lines.append(f"MER/D {state['mer']:>5}/{state['margin']:>5} dB")
+                elif state["locked"] and state["dvbt_metrics"]:
+                    # A DVB-T/T2 Remote Rx - a Knucker. No MER and no
+                    # margin, so the MER/D row cannot be drawn and the
+                    # OSD would otherwise carry no quality figure at
+                    # all. Drawn from the same fields and with the same
+                    # labels the HDHomeRun block uses above, because it
+                    # is the same measurement: SNQ is the demodulator's
+                    # view, LVL the RF strength. SNR leads, because it
+                    # is the one figure here that is in dB and the one
+                    # an operator will quote.
+                    bits = []
+                    for label, key, fmt in (("SNR", "dvbt_snr", "{:.1f} dB"),
+                                            ("SNQ", "dvbt_snq", "{:.0f}%"),
+                                            ("LVL", "dvbt_level", "{:.0f}%")):
+                        v = state.get(key)
+                        if v in ("", None):
+                            continue
+                        try:
+                            bits.append(f"{label} {fmt.format(float(v))}")
+                        except (TypeError, ValueError):
+                            pass
+                    if bits:
+                        lines.append("  ".join(bits))
 
             # Callsign/searching indicator goes last - it takes up
             # less visual real estate than the MER/margin rows above it.
@@ -1751,7 +2959,7 @@ class LynxOverlay(Gtk.Window):
             margin = LEFT_MARGIN
             size = 30
             line_h = size * 1.3
-            colour = DVBT_LOCKED if state["hdhr_locked"] else DVBT_NOT_LOCKED
+            colour = DVBT_LOCKED if state["dvbt_locked"] else DVBT_NOT_LOCKED
 
             # Two lines, the same shape as the DVB-S2 block above:
             # what it is tuned to, then how it is coded and at what
@@ -1785,10 +2993,10 @@ class LynxOverlay(Gtk.Window):
             line1 = f"{freq_hz / 1e6:.3f} MHz" if freq_hz else "--"
             if bw:
                 line1 += f"  {bw}"
-            if std and state["hdhr_locked"]:
+            if std and state["dvbt_locked"]:
                 line1 += f"  {std}"
 
-            if state["hdhr_locked"]:
+            if state["dvbt_locked"]:
                 bps = state.get("hdhr_bitrate_bps") or 0
                 line2 = f"{bps / 1e6:.2f} Mb/s" if bps else "--"
                 # Codecs from the same fields the stream branch uses,
@@ -1827,7 +3035,11 @@ class LynxOverlay(Gtk.Window):
             freq = f"{float(dl):.3f}"
         else:
             freq = state["frequency"] or f"{state['freq_khz']/1000:.3f}"
-        lines = [f"{freq} MHz  {state['sr_ks']} kS/s"]
+        # Dropped entirely when there is no figure, rather than drawn as
+        # a bare unit with nothing in front of it. Same shape as the
+        # Rx2 line below.
+        sr = f"  {state['sr_ks']} {state['sr_units']}" if state['sr_ks'] else ""
+        lines = [f"{freq} MHz{sr}"]
 
         # tri_watch, still "searching" (nothing selected/displayed yet):
         # also show Rx2's own frequency on the line right below Rx1's -
@@ -2091,7 +3303,13 @@ class LynxOverlay(Gtk.Window):
             text = f"{dbm:.0f} dBm" if (dbm_valid or level_str) else "--"
             return frac, text
 
-        if state["mode"] == "dvbt":
+        if state["dvbt_metrics"]:
+            # Any DVB-T/T2 tuner on screen - an HDHomeRun on the LAN or
+            # a Knucker at a Remote Rx. Tested on the metrics rather
+            # than on mode == "dvbt", because a Knucker Remote Rx is
+            # mode "rf" like any other receiver and still reports
+            # exactly these figures.
+            #
             # The device reports level as 0-100, not dBm. Shown as the
             # percentage it is rather than converted into a dBm figure
             # it never measured - the same choice stream mode makes
@@ -2107,15 +3325,23 @@ class LynxOverlay(Gtk.Window):
             # measured. If a model is ever found that reports dBmV,
             # that converts to dBm properly and the bottom half can
             # become directly comparable with the DVB-S2 side.
-            seq = state.get("hdhr_seq")
-            if seq in ("", None):
+            # SEQ when the tuner reports one, SNQ when it does not. An
+            # HDHomeRun reports both and keeps the SEQ it has always
+            # shown here; a Knucker reports no SEQ at all, and its PER
+            # is not a substitute - PER rises as things get worse and
+            # SEQ falls, so the eye would read backwards. SNQ is the
+            # honest second reading for that tuner.
+            top, top_label = state.get("dvbt_seq"), "SEQ"
+            if top in ("", None):
+                top, top_label = state.get("dvbt_snq"), "SNQ"
+            if top in ("", None):
                 value_text_a = "--"
                 fraction_a = 0.0
             else:
-                value_text_a = f"SEQ {float(seq):.0f}%"
-                fraction_a = min(1.0, float(seq) / 100.0) ** 0.5
+                value_text_a = f"{top_label} {float(top):.0f}%"
+                fraction_a = min(1.0, float(top) / 100.0) ** 0.5
 
-            lvl = state.get("hdhr_level")
+            lvl = state.get("dvbt_level")
             if lvl in ("", None):
                 value_text_b = "--"
                 fraction_b = 0.0
@@ -2124,7 +3350,7 @@ class LynxOverlay(Gtk.Window):
                 fraction_b = min(1.0, float(lvl) / 100.0) ** 0.5
 
             # One tuner, so one lock state - both halves agree.
-            locked_a = locked_b = state.get("hdhr_locked", False)
+            locked_a = locked_b = state.get("dvbt_locked", False)
         elif state["mode"] == "stream":
             # No independent tuners in stream mode - both halves show
             # the same bitrate-derived value, per "otherwise both

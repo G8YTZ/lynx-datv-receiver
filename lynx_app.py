@@ -31,6 +31,8 @@
 
 import asyncio
 import faulthandler
+import hashlib
+import hmac
 import json
 import threading
 import base64
@@ -46,7 +48,7 @@ import yaml
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -825,6 +827,12 @@ def current_rf_target_port():
         return HDHR_VIDEO_PORT
     if receiver_is_remote(active_receiver_id() or 0):
         return REMOTE_VIDEO_OUT_PORT
+    # Rx 2 chosen with its Watch button. Asked through the one
+    # derivation point so a freeze recovery lands on Rx 2's port,
+    # not Rx 1's - the exact bug this function exists to prevent.
+    if active_receiver_id() == 2 and not tri_watch_enabled \
+            and not diversity_enabled:
+        return picotuner_ts_port('b', cfg)
     if tri_watch_enabled and tri_watch_target_rcv == 2:
         return picotuner_ts_port('b', cfg)
     elif diversity_enabled:
@@ -963,8 +971,17 @@ def restart_mpv(target_url: str, is_rf: bool = True):
         source_flags = (
             "--demuxer=lavf --demuxer-lavf-format=mpegts "
             "--demuxer-max-bytes=512KiB --demuxer-max-back-bytes=128KiB "
-            "--profile=low-latency --cache-pause=no "
-            # low-latency sets analyzeduration to zero, which means mpv
+            # No --profile=low-latency (21 Nov 2026). It is a webcam
+            # profile: no input buffering (fflags=nobuffer, a 4k stream
+            # buffer), one decoding thread (H.264 is software on a Pi 5)
+            # and latency hacks that assume a tidy stream. Two of its
+            # settings had already been overridden below because they
+            # broke things. A weak QO-100 signal from a home-made
+            # transmitter needs the opposite: half a second in hand to
+            # ride out bursts of errors and gaps, as Ryde/VLC have.
+            # cache-pause=no stays, so a live stream never stops to fill.
+            "--cache-pause=no --demuxer-readahead-secs=0.5 "
+            # The profile set analyzeduration to zero, which means mpv
             # decides what the stream contains from whatever bytes turn
             # up first. Joining a live stream lands mid-GOP, so it
             # starts decoding slices before it has the PPS describing
@@ -979,7 +996,7 @@ def restart_mpv(target_url: str, is_rf: bool = True):
             # already waits far longer than that for rendering, and
             # adds nothing to running latency.
             "--demuxer-lavf-analyzeduration=1 "
-            # The low-latency profile also sets probe-info=nostreams: no
+            # The profile also set probe-info=nostreams: no
             # probing at all once the first table names a stream, so a
             # second programme in the stream (Lynx-Tx's 4K carousel) never
             # became a track and could not be chosen. "yes" probes for the
@@ -1015,7 +1032,7 @@ def restart_mpv(target_url: str, is_rf: bool = True):
         f"--audio-pitch-correction=no --script={DRIFT_SCRIPT_PATH} "
         f"{source_flags}"
         # SRT mode: a 100 ms audio buffer, after source_flags so RF's
-        # low-latency profile cannot reset it. With almost none, mpv
+        # source flags cannot reset it. With almost none, mpv
         # missed every other block into the lynx_srt sink (a scrubbing
         # sound on the SRT feed, 5C, 11 Nov 2026). mpv allows for it in
         # lip-sync.
@@ -2007,7 +2024,14 @@ DELAY_RESTART_DIAGNOSTIC_MODE = False  # Diagnostic complete - unlike the HEVC t
 # threshold in place as a backstop for a different, more severe failure mode, but it should not
 # be relied on as the only protection while this flag is False.
 DELAY_DIAGNOSTIC_LOG_PATH = "/tmp/delay_diagnostic.log"
-DELAY_EMERGENCY_THRESHOLD_SECS = 20.0        # a gap this large, sustained, is unambiguously bad
+# A gap this large, sustained AND with playback frozen, is unambiguously
+# bad. The frozen-playback condition is not optional: a gap this size is
+# ordinary at a low bitrate, because --demuxer-max-bytes is a BYTE cap
+# and the time it represents scales inversely with the rate - about 2.7s
+# at 1.5 Mb/s, about 28s at the 0.15 Mb/s a narrowband Knucker Remote Rx
+# delivers. Without the test this fired continuously on a healthy
+# picture (23 Nov 2026).
+DELAY_EMERGENCY_THRESHOLD_SECS = 20.0
 DELAY_EMERGENCY_CONSECUTIVE_CHECKS = 5        # ...for this many consecutive checks (~10s) always restarts
 
 # ── Video badges: what is received (IN), what HDMI sends (OUT) ───
@@ -2467,20 +2491,32 @@ def mpv_decoder_health_monitor():
                               # the freeze length rather than mpv's own recovery time. Halved to
                               # reduce worst-case detection latency, now paired with the raised
                               # 10-error threshold above rather than the original 3.
-    DELAY_THRESHOLD_SECS = 6.0   # gap between playback and buffered position...
-                                 # Was 3.0, which a healthy stream could reach on its own:
-                                 # a Slave in good health measures 2.6-2.7s of cache with
-                                 # no underrun and the clock advancing normally, so routine
-                                 # variation crossed the line and restarted mpv for no
-                                 # reason. Observed as fifteen restarts in a few minutes,
-                                 # each rendering successfully before being restarted again,
-                                 # until the circuit breaker below backed off and let a
-                                 # picture settle. The restart is also counterproductive: it
-                                 # discards the buffer and forces a fresh acquisition, which
-                                 # on a five-second GOP costs more delay than it recovers.
-                                 # 6.0 is about double a healthy working delay and still far
-                                 # below the 20s emergency threshold that catches a gap
-                                 # genuinely running away...
+    DELAY_THRESHOLD_SECS = 3.0   # gap between playback and buffered position...
+                                 # 3.0 -> 6.0 -> 3.0, and the round trip is the point.
+                                 #
+                                 # It went up because a healthy stream could reach 3.0 on
+                                 # its own: a Remote Rx in good health measures 2.6-2.7s of
+                                 # cache with no underrun AND THE CLOCK ADVANCING NORMALLY,
+                                 # so routine variation crossed the line and restarted mpv
+                                 # for no reason. Fifteen restarts in a few minutes, each
+                                 # rendering successfully before being restarted again,
+                                 # until the circuit breaker backed off and let a picture
+                                 # settle. The restart is also counterproductive: it
+                                 # discards the buffer and forces a fresh acquisition,
+                                 # which on a five-second GOP costs more delay than it
+                                 # recovers.
+                                 #
+                                 # Every one of those false positives had playback
+                                 # advancing, which the trigger now requires to be frozen.
+                                 # So the reason for 6.0 no longer applies, and 6.0 had a
+                                 # cost: the wedge this trigger was validated against sat
+                                 # at a gap of 4.0s, so raising the threshold quietly
+                                 # disabled the protection for the exact fault that
+                                 # justified it, for two months.
+                                 #
+                                 # Back at 3.0 with the frozen-playback test: the slow feed
+                                 # that provoked all this produces no restarts, and the 4.0s
+                                 # wedge is caught again.
     DELAY_CONSECUTIVE_CHECKS = 2  # ...persisting for this many consecutive checks triggers a restart.
                                     # Was 3 - reduced given this trigger was already confirmed (via
                                     # direct diagnostic testing) to catch a genuine, non-self-recovering
@@ -2518,6 +2554,14 @@ def mpv_decoder_health_monitor():
     emergency_delay_streak = 0
     recent_restart_times = []
     breaker_tripped_until = 0.0
+    # The playback position at the previous reading, and when that was.
+    # A high gap on its own does not mean a wedged decoder: a slow feed
+    # has a high gap with playback advancing perfectly well. What a
+    # wedge actually looks like is a gap that stays put with playback
+    # frozen, which is exactly what the 11 Nov diagnostic recorded.
+    last_playback = None
+    last_playback_at = 0.0
+    last_slow_feed_note_at = 0.0
 
     while True:
         time.sleep(CHECK_INTERVAL)
@@ -2529,6 +2573,7 @@ def mpv_decoder_health_monitor():
                 recent_error_times = []
                 high_delay_streak = 0
                 emergency_delay_streak = 0
+                last_playback = None
                 continue
             try:
                 size = os.path.getsize(LOG_PATH)
@@ -2542,6 +2587,9 @@ def mpv_decoder_health_monitor():
                 recent_error_times = []
                 high_delay_streak = 0
                 emergency_delay_streak = 0
+                # A new mpv instance starts its playback clock again,
+                # so the previous position says nothing about this one.
+                last_playback = None
             if size == last_size:
                 continue
             # A second programme chosen by hand (Lynx-Tx's stills carousel)
@@ -2618,11 +2666,59 @@ def mpv_decoder_health_monitor():
                                 f.write(f"{utc_now_iso()}  gap={gap:.1f}s\n")
                         except OSError:
                             pass
-                    if gap >= DELAY_THRESHOLD_SECS:
+                    # Is playback actually moving? A wedged decoder
+                    # freezes it; a slow feed does not. Measured against
+                    # wall-clock time rather than a fixed step, because
+                    # these checks are not evenly spaced: the loop only
+                    # evaluates when the log has grown.
+                    #
+                    # This is what let a healthy 0.23 Mb/s narrowband
+                    # DVB-T2 Remote Rx be killed every half minute (23
+                    # Nov 2026). At that rate the end-to-end delay is
+                    # genuinely past a threshold set against a 1.5 Mb/s
+                    # DVB-S2 feed, and restarting the decoder blanked a
+                    # picture that was working. The circuit breaker
+                    # eventually said "likely upstream of mpv", which
+                    # was right, but only after five restarts.
+                    elapsed = now - last_playback_at
+                    if last_playback is None or elapsed < 1.0:
+                        # Nothing to compare against yet, or too soon to
+                        # tell advancing from frozen. Give it the
+                        # benefit of the doubt: the emergency threshold
+                        # is the backstop.
+                        playback_frozen = False
+                    else:
+                        playback_frozen = (playback - last_playback) <= 0.2
+                    last_playback = playback
+                    last_playback_at = now
+
+                    if gap >= DELAY_THRESHOLD_SECS and playback_frozen:
                         high_delay_streak += 1
                     else:
+                        if (gap >= DELAY_THRESHOLD_SECS
+                                and now - last_slow_feed_note_at >= 60.0):
+                            last_slow_feed_note_at = now
+                            print(f"[mpv_decoder_health] playback delay is "
+                                  f"{gap:.1f}s but playback is advancing - a "
+                                  f"slow feed, not a wedged decoder; not "
+                                  f"restarting")
                         high_delay_streak = 0
-                    if gap >= DELAY_EMERGENCY_THRESHOLD_SECS:
+                    # The same test, for the same reason. The emergency
+                    # threshold was built to catch a gap that GROWS
+                    # without bound, and a gap that is merely LARGE is
+                    # not that: at 0.15 Mb/s from a Knucker Remote Rx,
+                    # --demuxer-max-bytes=512KiB holds about 28 seconds
+                    # of stream, so the gap sits past 20s permanently
+                    # while the picture plays perfectly. Restarting
+                    # rebuilt the same 28-second buffer and blanked the
+                    # picture again, every time.
+                    #
+                    # Fixing the ordinary threshold this morning and
+                    # leaving this one was my oversight: it meant the
+                    # frozen-playback test was bypassed by whichever
+                    # threshold the bitrate happened to trip first, and
+                    # a low enough bitrate always trips this one.
+                    if gap >= DELAY_EMERGENCY_THRESHOLD_SECS and playback_frozen:
                         emergency_delay_streak += 1
                     else:
                         emergency_delay_streak = 0
@@ -3709,6 +3805,31 @@ def _start_osd_name_lookup(callsign):
                      name=f"osd-name-{callsign}").start()
 
 
+def qrz_grid(callsign):
+    """The station's own QRZ locator for the OSD, or "" if not known.
+
+    CACHE ONLY, for the same reason as qrz_first_name() below: this runs
+    while /api/status is being built. The grid arrives in the same cache
+    entry as the name, so it costs nothing extra and never asks QRZ
+    anything; qrz_first_name() is what warms the entry.
+
+    Exists because the Lynx Bar showed the station's name next to the
+    RECEIVER's locator, which read as the station's square and was only
+    right by coincidence when the station happened to be near by.
+    """
+    if not callsign or callsign in ("lost", "search", ""):
+        return ""
+    try:
+        cached = lynx_notifications._qrz_lookup_cache.get(
+            callsign.strip().upper())
+        if not isinstance(cached, (tuple, list)) or len(cached) != 2:
+            return ""
+        grid = lynx_notifications._as_details(cached[0])[1]
+        return grid.strip().upper() if isinstance(grid, str) else ""
+    except Exception:
+        return ""
+
+
 def qrz_first_name(callsign):
     """The operator's first name for the OSD, or "" if not known.
 
@@ -4315,6 +4436,27 @@ REMOTE_DEFAULT_STATUS_PORT = 10997
 # one would be a third port per Slave to keep in step at both ends.
 REMOTE_QUALITY_PORT_OFFSET = 96
 
+# Tuners a Remote Rx can report in its TUN line. A closed set because
+# this decides which fields the panel draws: an unrecognised name falls
+# back to a Minitiouner rather than inventing a layout for a tuner this
+# receiver knows nothing about.
+REMOTE_TUNER_KINDS = ("minitiouner", "knucker",
+                      "picotuner", "picotuner_nodriver")
+
+# A USB PicoTuner driven by Ryde's longmynd is DVB-S/S2 through the same
+# Serit NIM as a Minitiouner and reports the same measurements, so it
+# deliberately gets the Minitiouner's row set rather than one of its own.
+# Nothing to add here: it falls through to the default.
+
+# Tuners a Remote Rx can report but is NOT driving. It heartbeats, takes
+# settings and takes updates; it simply never locks, so the panel says
+# why instead of drawing a row set full of dashes, which reads as a dead
+# aerial. A PicoTuner lands here only when the longmynd that can drive
+# it has not been built on that card (slave/install.sh --picotuner).
+REMOTE_TUNER_UNDRIVEN = {
+    "picotuner_nodriver": "PicoTuner (USB) — no driver built on this card",
+}
+
 # How long a resume waits for a saved Slave to report in before
 # giving up. It cannot be selected until its address is known, and
 # at boot nothing has been heard yet. Bounded rather than endless:
@@ -4328,6 +4470,13 @@ REMOTE_RESUME_WAIT_SECS = 30
 REMOTE_QUALITY_FIELDS = (
     "mer", "margin", "symbol_rate", "modcod", "programme",
     "dbm", "agc1", "agc2", "codec", "audio_codec",
+    # DVB-T/T2 measurements, from a Knucker Remote Rx. Separate names
+    # from the DVB-S2 ones above for the same reason HDHR_QUALITY_FIELDS
+    # is separate: an SNR is not a MER and an SSI percentage is not a
+    # calibrated dBm, and one name for both would invite a comparison
+    # that does not hold. A Remote Rx fills one group or the other,
+    # never both, so the panel shows whichever arrived.
+    "snr", "ssi", "sqi", "per", "standard", "bandwidth",
 )
 
 
@@ -4352,6 +4501,58 @@ slave_relay = lynx_relay.SlaveVideoRelay(
     ingress_port=REMOTE_VIDEO_INGRESS_PORT,
     mpv_port=REMOTE_VIDEO_OUT_PORT,
 )
+
+
+# One SRT listener per enabled Slave (21 Nov 2026). A Slave set to SRT
+# calls its own port, the status port minus 50 (10947 for the first),
+# unless its config names srt_port; the listener hands the stream to the
+# relay on a loopback port of that Slave's own, so the relay knows whose
+# it is without looking at addresses. A Slave still on plain UDP keeps
+# using the shared port 10998: both work side by side.
+slave_srt_listeners = []
+
+
+slave_srt_by_index = {}
+
+
+def _slave_link_for(i: int) -> dict:
+    """SRT link figures for Slave i when it is connected over SRT;
+    otherwise "UDP" if video is arriving on the shared port, else None."""
+    lst = slave_srt_by_index.get(i)
+    if lst is not None:
+        # A Remote Rx with an SRT listener is on SRT, and its link is
+        # whatever that listener says - connected, or waiting. Never
+        # "UDP", however the video happens to be reaching the relay.
+        #
+        # The relay cannot tell the difference: SRT video arrives at it
+        # on a loopback port and reads as live exactly like UDP video
+        # does. So testing "is video live" before falling back made any
+        # momentary flicker in the SRT connected flag display
+        # "UDP (LAN)" under a Remote Rx that has never sent a UDP
+        # packet in its life - alarming, and untrue.
+        return lst.link()
+    vid = _relay_video_for(i) or {}
+    if vid.get("live"):
+        return {"transport": "UDP", "connected": True}
+    return None
+
+
+def start_slave_srt_listeners():
+    for i, cfg in enumerate(remote_sources_cfg()):
+        if not cfg.get('enabled') or i in slave_srt_by_index:
+            continue
+        if cfg.get('local'):
+            continue   # loopback, plain UDP: nothing to listen for
+        status_port = int(cfg.get('status_port', REMOTE_DEFAULT_STATUS_PORT))
+        srt_port = int(cfg.get('srt_port') or status_port - lynx_relay.SRT_PORT_OFFSET)
+        loopback = lynx_relay.SRT_LOOPBACK_BASE + i
+        if not slave_relay.bind_slave_port(loopback, i):
+            continue
+        listener = lynx_relay.SrtListener(srt_port, loopback, f"slave {i}")
+        listener.start()
+        slave_srt_listeners.append(listener)
+        slave_srt_by_index[i] = listener
+        print(f"[srt] Slave {i}: listening for SRT on port {srt_port}")
 
 
 def relay_refresh_sources():
@@ -4574,6 +4775,10 @@ _hdhr_features_failed: dict = {}
 # The device Lynx last tuned: the one whose picture is on screen while in
 # DVB-T2 / ATSC 3.0 mode. Set by the tune route.
 hdhr_active_device = None
+# The modulation last tuned on the active device. The device's own
+# lock_mode drops to "none" within a second when nothing locks, so the
+# Lynx Bar lost the channel width it was searching on (1 Dec 2026).
+hdhr_tuned_modulation = ""
 
 
 def hdhr_device_modulations(device_id):
@@ -4679,6 +4884,9 @@ def _hdhr_block(d):
         "online": d["online"],
         "locked": d["locked"],
         "lock_mode": d["lock_mode"],
+        # What was asked for, which holds while nothing is locked.
+        "tuned_mode": (hdhr_tuned_modulation
+                       if d["device_id"] == hdhr_active_device else ""),
         "level": d["signal_strength"],
         "snq": d["signal_quality"],
         "seq": d["symbol_quality"],
@@ -4693,6 +4901,7 @@ def _hdhr_block(d):
         # The name from QRZ when it is cached, so a DVB-T2 or ATSC 3.0
         # station reads "Justin - G8YTZ" like any other contact.
         "callsign_name": qrz_first_name(d.get("callsign", "")),
+        "callsign_locator": qrz_grid(d.get("callsign", "")),
     }
 
 
@@ -5120,6 +5329,40 @@ def hdhr_stop_all():
 remote_states: list = []
 
 
+# A Minitiouner plugged into THIS receiver's USB (2 Dec 2026, for
+# GB3OO, which has a Minitiouner and no spare Picotuner). Lynx has never
+# driven a Minitiouner itself; the Remote Rx software has, through
+# Longmynd. So slave/install.sh --local runs that on this box, sending
+# here over loopback, and the receiver treats it as one more entry in
+# the Remote Rx list with its own Config card and its own panel.
+#
+# Its own status port, so a real Remote Rx can keep 10997: the quality
+# port is 10801 and the SRT port (unused: loopback is plain UDP) 10847.
+# The installer writes this into /etc/lynx-slave.conf, and the key the
+# installer made is read from there too, so nothing is typed in twice.
+#
+# Not a diversity input: Rx 1/Rx 2 diversity stays the Picotuner pair.
+LOCAL_MINI_STATUS_PORT = 10897
+LOCAL_SLAVE_CONF = "/etc/lynx-slave.conf"
+
+
+def local_slave_conf() -> dict:
+    """KEY and STATUS_PORT from the local Remote Rx's conf, or {} when
+    it has not been installed. Read each time: it is a few lines, and
+    re-running the installer must not need a Lynx restart to be seen."""
+    out = {}
+    try:
+        with open(LOCAL_SLAVE_CONF) as f:
+            for line in f:
+                line = line.strip()
+                for k in ("KEY", "STATUS_PORT", "LOCAL"):
+                    if line.startswith(k + "="):
+                        out[k] = line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
 def remote_sources_cfg() -> list:
     """The configured Slaves, as a list.
 
@@ -5127,14 +5370,65 @@ def remote_sources_cfg() -> list:
     a receiver configured before this became a list carries on working
     without anyone editing a file. Config written from here on uses
     'remote_sources'.
+
+    The USB Minitiouner, when configured, is appended LAST, after at
+    least one Remote Rx slot (a disabled placeholder if none is set
+    up). That keeps the Config page's Remote Rx at index 0 and the
+    Minitiouner's index fixed, so switching either on or off later
+    never moves the other's panel, state or video.
     """
     srcs = config.get('remote_sources')
     if isinstance(srcs, list):
-        return srcs
-    single = config.get('remote_source')
-    if isinstance(single, dict) and single:
-        return [single]
-    return []
+        out = list(srcs)
+    else:
+        single = config.get('remote_source')
+        out = [single] if isinstance(single, dict) and single else []
+    lm = config.get('local_minitiouner')
+    if isinstance(lm, dict) and lm:
+        if not out:
+            out.append({"enabled": False, "_placeholder": True})
+        conf = local_slave_conf()
+        try:
+            port = int(conf.get("STATUS_PORT") or LOCAL_MINI_STATUS_PORT)
+        except ValueError:
+            port = LOCAL_MINI_STATUS_PORT
+        out.append({
+            "enabled": bool(lm.get("enabled")),
+            "status_port": port,
+            "key": conf.get("KEY", ""),
+            "freq_khz": lm.get("freq_khz") or 0,
+            "sr": lm.get("sr") or 0,
+            "name": lm.get("name") or "USB Minitiouner",
+            "locator": "",
+            "settings_version": lm.get("settings_version") or 0,
+            "local": True,
+        })
+    return out
+
+
+def remote_is_local(i: int) -> bool:
+    cfgs = remote_sources_cfg()
+    return i < len(cfgs) and bool(cfgs[i].get("local"))
+
+
+def remote_is_hidden(i: int) -> bool:
+    """A placeholder slot nobody has switched on: no panel for it."""
+    cfgs = remote_sources_cfg()
+    return (i < len(cfgs) and bool(cfgs[i].get("_placeholder"))
+            and not remote_states[i]["enabled"])
+
+
+def _remote_int_or_none(parts, i):
+    """parts[i] as an int, or None for "-", a missing field or rubbish.
+
+    The heartbeat's numeric fields are all optional in practice: a
+    Remote Rx that cannot read one sends "-" rather than inventing a
+    zero, and zero is a real value for several of them.
+    """
+    try:
+        return int(parts[i])
+    except (IndexError, ValueError):
+        return None
 
 
 def _blank_remote_state(cfg: dict) -> dict:
@@ -5165,6 +5459,21 @@ def _blank_remote_state(cfg: dict) -> dict:
         # it to tell one Slave's stream from another's. Empty until
         # the first packet arrives.
         "addr": "",
+        # Which tuner is on the end of that Remote Rx, from its own TUN
+        # line: "minitiouner" or "knucker". They measure different
+        # things, so the panel labels different fields. Defaults to a
+        # Minitiouner because a Remote Rx old enough to send no TUN line
+        # is certainly one - and so is any unit whose tuner we failed to
+        # recognise.
+        "tuner": "minitiouner",
+        # How that Remote Rx reaches the network, from its NET line.
+        # None rather than a default: a unit old enough to send no NET
+        # line has an UNKNOWN connection, and showing "wired" for it
+        # would be a reassuring guess about the very thing most likely
+        # to be wrong.
+        "net_kind": None,       # "wifi", "wired", or None
+        "net_dbm": None,        # signal in dBm, Wi-Fi only
+        "net_link": None,       # driver's own 0-100 link quality
         "last_seen": 0,
     }
 
@@ -5173,6 +5482,56 @@ def init_remote_states():
     """Build the state list from config. Called once at startup."""
     global remote_states
     remote_states = [_blank_remote_state(c) for c in remote_sources_cfg()]
+
+
+_remote_threads_started = set()
+
+
+def remote_start_enabled():
+    """Start the status and quality threads for each enabled Remote Rx
+    that has none yet. At startup, and again when one is switched on in
+    Config, so switching on needs no restart (21 Nov 2026). Threads are
+    never stopped: switching off just marks the state, which refuses
+    selection and hides nothing else."""
+    for i, st in enumerate(remote_states):
+        if not st["enabled"] or i in _remote_threads_started:
+            continue
+        _remote_threads_started.add(i)
+        threading.Thread(target=remote_source_monitor, args=(i,),
+                         daemon=True).start()
+        # Separate thread from remote_source_monitor rather than parsing
+        # both formats in one: the two ports update at different rates and
+        # a stall on either must not hold up the other.
+        threading.Thread(target=remote_quality_monitor, args=(i,),
+                         daemon=True).start()
+
+
+def remote_start_video():
+    """SRT listeners and the video relay, for whatever is enabled. Safe to
+    call again: running parts are left alone. A failed bind is not fatal;
+    the reason is on the console and in /api/status."""
+    if not remote_any_enabled():
+        return
+    # SRT first, so each loopback port is in place before the relay
+    # watches its sockets (it picks up new ones while running, too).
+    start_slave_srt_listeners()
+    was_running = slave_relay.stats()["running"]
+    if slave_relay.start():
+        if not was_running:
+            print(f"[relay] Slave video ingress listening on {REMOTE_VIDEO_INGRESS_PORT}")
+    else:
+        print(f"[relay] NOT listening: {slave_relay.bind_error}")
+
+
+def remote_apply_enabled():
+    """After a Config save: take up the Enabled switches now."""
+    cfgs = remote_sources_cfg()
+    while len(remote_states) < len(cfgs):
+        remote_states.append(_blank_remote_state(cfgs[len(remote_states)]))
+    for i, c in enumerate(cfgs):
+        remote_states[i]["enabled"] = bool(c.get('enabled'))
+    remote_start_enabled()
+    remote_start_video()
 
 
 def remote_any_enabled() -> bool:
@@ -5191,6 +5550,11 @@ def remote_display_name(i: int) -> str:
     st = remote_states[i]
     if st["name"]:
         return st["name"]
+    # The USB Minitiouner is named in its own Config card, so use that
+    # before it has said anything, rather than a generic "Slave Rx 2".
+    cfgs = remote_sources_cfg()
+    if i < len(cfgs) and cfgs[i].get("local"):
+        return str(cfgs[i].get("name") or "USB Minitiouner")
     return "Slave Rx" if len(remote_states) == 1 else f"Slave Rx {i + 1}"
 
 
@@ -5227,6 +5591,11 @@ MAX_REMOTE_RECEIVERS = 5
 # chosen rather than one the receiver arrived at by itself.
 # None means a local tuner, and which local tuner is then a
 # question tri_watch and diversity already answer.
+#
+# 2 is the one local value it can hold: Rx 2 chosen with its Watch
+# button outside diversity and Tri-Watch. Rx 1 is never stored,
+# because None already means Rx 1 there. Anything reading this must
+# not assume a non-None value is a Remote - use receiver_is_remote().
 #
 # Real state, deliberately. This was originally inferred from
 # current_stream_url still holding the relay's port, which is
@@ -5289,6 +5658,19 @@ def active_receiver_id():
     explicit act by somebody at the front panel, where diversity and
     tri_watch are modes the receiver puts itself into.
     """
+    # The mode comes first. A Remote Rx is an RF source, so if this
+    # receiver is not in RF mode then no receiver is on screen,
+    # whatever was selected before.
+    #
+    # This used to be tested after displayed_receiver_id, and the
+    # docstring for that variable says why it looked safe: it is
+    # "cleared when anything tunes to RF". Switching to a STREAM does
+    # not tune to RF and does not clear it, so a Remote Rx chosen
+    # earlier stayed on the OSD while a BATC stream was playing.
+    # Reported from a live receiver, 23 Nov 2026.
+    if current_mode != "rf":
+        return None
+
     # Set when a Slave is chosen, cleared when anything tunes to
     # RF. The relay keeps its own selection across a switch to a
     # local tuner, so what the relay is forwarding and what is on
@@ -5298,9 +5680,6 @@ def active_receiver_id():
             return displayed_receiver_id
         # Configured away underneath us — a Slave that no longer
         # exists is not on screen, whatever was chosen earlier.
-        return None
-
-    if current_mode != "rf":
         return None
     if tri_watch_enabled and tri_watch_target_rcv == 2:
         return 2
@@ -5396,6 +5775,21 @@ def remote_quality_monitor(index: int):
             if '$31' in fields: st["codec"]       = fields['$31']
             if '$34' in fields: st["audio_codec"] = fields['$34']
 
+            # DVB-T/T2, from a Knucker. Named tags rather than numbers:
+            # the numbered ones mirror Longmynd's own status IDs, and
+            # these measurements have no Longmynd equivalent, so a
+            # number here would be invented and could collide with a
+            # real one later. Deliberately NOT folded into "mer" and
+            # "dbm" above, however convenient that would be for the
+            # panel: an SNR in the MER row would sit beside a
+            # Minitiouner's MER and be compared with it.
+            if '$SNR' in fields: st["snr"]       = fields['$SNR']
+            if '$SSI' in fields: st["ssi"]       = fields['$SSI']
+            if '$SQI' in fields: st["sqi"]       = fields['$SQI']
+            if '$PER' in fields: st["per"]       = fields['$PER']
+            if '$STD' in fields: st["standard"]  = fields['$STD']
+            if '$BW'  in fields: st["bandwidth"] = fields['$BW']
+
         except socket.timeout:
             # Silence is normal and says nothing on its own: the status
             # port decides online/offline, and duplicating that judgement
@@ -5408,6 +5802,274 @@ def remote_quality_monitor(index: int):
                 except Exception: pass
                 sock = None
             time.sleep(2)
+
+
+# ── Remote configuration of a Slave (21 Nov 2026) ──────────────────────
+# The Master answers a Slave's heartbeat with that Slave's settings
+# whenever the Slave is running an older version. Signed with the key
+# shared at build time, so nobody else can retune a Slave; versioned with
+# the time Save was pressed, so a replayed old packet cannot wind it back.
+REMOTE_CFG_MAGIC = "LYNXCFG1"
+REMOTE_CFG_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency")
+
+
+def _remote_cfg_latency(cfg: dict):
+    """The configured SRT latency in ms, or None when unset.
+
+    Bounded at both ends on the way out as well as on the way in. The
+    Remote Rx clamps it too - belt and braces, because the far end is
+    the one that cannot be reached when a typo takes it off the air.
+    """
+    raw = cfg.get("srt_latency")
+    if raw in (None, ""):
+        return None
+    try:
+        return max(20, min(8000, int(raw)))
+    except (TypeError, ValueError):
+        return None
+
+
+def remote_wanted_settings(i: int):
+    """The settings this Master wants Slave i to run, or None when it has
+    none to give (no key, or no frequency and symbol rate yet)."""
+    cfgs = remote_sources_cfg()
+    if i >= len(cfgs):
+        return None
+    cfg = cfgs[i]
+    key = str(cfg.get("key") or "").strip()
+    try:
+        freq, sr = int(cfg.get("freq_khz") or 0), int(cfg.get("sr") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not key or freq <= 0 or sr <= 0:
+        return None
+    return {
+        "key": key,
+        # srt_latency is sent as null when it has never been set, which
+        # the Remote Rx reads as "leave whatever the conf says alone".
+        # Sending 0 or a default instead would quietly overwrite a value
+        # somebody set by hand on the card.
+        #
+        # It belongs here because it is the one setting that matters on
+        # a lossy link, and the sites that need it are the ones nobody
+        # can reach (24 Nov 2026: a card with 18.7 dB of margin dropping
+        # SRT packets on a distant AP, fixable only over ssh).
+        "body": {"v": int(cfg.get("settings_version") or 0), "freq_khz": freq, "sr": sr,
+                 "name": str(cfg.get("name") or ""), "locator": str(cfg.get("locator") or ""),
+                 "srt_latency": _remote_cfg_latency(cfg)},
+    }
+
+
+def remote_settings_packet(body: dict, key: str) -> bytes:
+    """MAGIC, the settings as JSON, and an HMAC-SHA256 of both, one per line."""
+    head = REMOTE_CFG_MAGIC + "\n" + json.dumps(body, separators=(",", ":"))
+    sig = hmac.new(key.encode(), head.encode(), hashlib.sha256).hexdigest()
+    return (head + "\n" + sig + "\n").encode()
+
+
+# An update command: same signing as the settings, under its own magic
+# so the two can never be mistaken for one another. Versioned with the
+# time the button was pressed, so a captured packet cannot be replayed
+# later to force an update nobody asked for.
+REMOTE_UPD_MAGIC = "LYNXUPD1"
+
+
+def remote_update_packet(version: int, ref: str, key: str) -> bytes:
+    body = {"v": int(version), "cmd": "update", "ref": str(ref)}
+    head = REMOTE_UPD_MAGIC + "\n" + json.dumps(body, separators=(",", ":"))
+    sig = hmac.new(key.encode(), head.encode(), hashlib.sha256).hexdigest()
+    return (head + "\n" + sig + "\n").encode()
+
+
+def remote_send_update_if_due(i: int, sock, addr):
+    """Send a pending update command, in reply to the heartbeat.
+
+    The same path the settings take, and for the same reason: nothing
+    at the Remote Rx's site needs a port open, because this goes back
+    to wherever its heartbeat came from.
+
+    Sent on each heartbeat until the Remote Rx reports a different
+    version, because a single UDP packet is not a delivery guarantee.
+    The Remote Rx ignores a repeat of a command it has already acted
+    on, so repeating costs nothing.
+    """
+    st = remote_states[i]
+    pend = st.get("update_pending")
+    if not pend:
+        return
+    cfgs = remote_sources_cfg()
+    key = str(cfgs[i].get("key") or "").strip() if i < len(cfgs) else ""
+    if not key:
+        st["update_pending"] = None
+        return
+    # Give up after a while rather than ask for ever: a Remote Rx that
+    # has not taken it in two minutes is not going to.
+    if time.time() - pend["at"] > 120:
+        print(f"[remote {i}] update command not taken up, giving up")
+        st["update_pending"] = None
+        st["update_result"] = "no response"
+        return
+    try:
+        sock.sendto(remote_update_packet(pend["v"], pend["ref"], key), addr)
+    except OSError as e:
+        print(f"[remote {i}] could not send update command: {e}")
+
+
+def remote_send_settings_if_due(i: int, sock, addr):
+    st = remote_states[i]
+    if not st.get("cfg_capable"):
+        return   # an older Slave, or one with no key: nothing it could apply
+    want = remote_wanted_settings(i)
+    if want is None or st.get("cfg_version") == want["body"]["v"]:
+        return
+    try:
+        sock.sendto(remote_settings_packet(want["body"], want["key"]), addr)
+        if st.get("cfg_sent_v") != want["body"]["v"]:
+            st["cfg_sent_v"] = want["body"]["v"]
+            print(f"[remote {i}] sending settings version {want['body']['v']} "
+                  f"(Slave has {st.get('cfg_version')})")
+    except OSError as e:
+        print(f"[remote {i}] could not send settings: {e}")
+
+
+def lynx_local_version():
+    """This receiver's own short commit and branch, or ("-", "-").
+
+    Uses git_cmd rather than its own subprocess call, so it inherits
+    the non-interactive environment that stops git trying to prompt for
+    credentials where there is no terminal to prompt on.
+    """
+    ok_c, commit = git_cmd("rev-parse", "--short", "HEAD")
+    ok_b, branch = git_cmd("rev-parse", "--abbrev-ref", "HEAD")
+    return (commit if ok_c and commit else "-",
+            branch if ok_b and branch else "-")
+
+
+# Paths under slave/ that a Remote Rx carries but never executes.
+SLAVE_DOC_SUFFIXES = (".md",)
+SLAVE_DOC_PREFIXES = ("slave/docs/",)
+
+# (theirs, ours) -> True/False. Keyed on a pair of commits, so the
+# answer cannot change once known. "Cannot tell" is deliberately NOT
+# cached: it usually means we do not have their commit yet, and a later
+# fetch can turn it into a real answer. Written from request threads
+# without a lock, which is safe because the value for a given key is
+# always the same - the worst a race can do is run git twice.
+_slave_diff_cache: dict = {}
+SLAVE_DIFF_CACHE_MAX = 256
+
+
+def slave_code_changed(theirs: str, ours: str):
+    """Does anything the Remote Rx actually RUNS differ between these
+    two commits? True, False, or None for "cannot tell".
+
+    A Remote Rx holds a full checkout of this same repository, so its
+    commit stops matching ours after any change at all: a QuickLynx
+    fix, a line in the CHANGELOG. Offering an update for those is not
+    free. It fetches, checks out, restarts the service and then sits on
+    probation for two minutes, which costs a picture interruption and a
+    write cycle on an SD card in a loft nobody can reach.
+
+    Everything under slave/ counts except documentation, which the card
+    carries but never runs. install.sh, the unit file and the conf
+    example DO count, even though pressing Update re-runs none of them:
+    deciding for ourselves which files matter is exactly the cleverness
+    that ends with a real fix never reaching anybody.
+
+    None rather than False when git cannot answer - a commit we do not
+    have, a shallow clone, no repo at all. The caller then falls back to
+    comparing the commits, so this can only ever be more precise than
+    that and never blinder.
+    """
+    key = (theirs, ours)
+    if key in _slave_diff_cache:
+        return _slave_diff_cache[key]
+    ok, out = git_cmd("diff", "--name-only", theirs, ours, "--", "slave/")
+    if not ok:
+        return None
+    changed = False
+    for path in out.splitlines():
+        path = path.strip()
+        if not path or path.endswith(SLAVE_DOC_SUFFIXES) \
+                or path.startswith(SLAVE_DOC_PREFIXES):
+            continue
+        changed = True
+        break
+    if len(_slave_diff_cache) >= SLAVE_DIFF_CACHE_MAX:
+        _slave_diff_cache.clear()
+    _slave_diff_cache[key] = changed
+    return changed
+
+
+def remote_version_state(i: int) -> dict:
+    """For the panel: what the Remote Rx runs, against what we run.
+
+    Only compares when both ends are on the same branch and both
+    reported a commit. A Remote Rx deliberately held on another branch
+    is not "behind", and neither is one whose version we do not know:
+    saying so would put an Update button in front of somebody with
+    nothing to go on.
+
+    "behind" is the plain fact that the commits differ. "stale" is the
+    one the Update button switches on: behind AND carrying a change to
+    something the Remote Rx runs. The two are separate because a
+    receiver that is behind by a documentation commit should say so
+    honestly without asking anybody to restart it over it.
+    """
+    st = remote_states[i]
+    theirs, their_branch = st.get("version"), st.get("branch")
+    ours, our_branch = lynx_local_version()
+    comparable = bool(theirs and theirs != "-" and ours != "-"
+                      and their_branch == our_branch)
+    behind = bool(comparable and theirs.rstrip("+") != ours)
+    # Both ends know their branch and the branches differ. Separate
+    # from "behind", which only has meaning within one branch: a Remote
+    # Rx on beta-wip is not an older beta, it is somewhere else.
+    #
+    # Reported because the panel has to offer a way back. Merging
+    # beta-wip into beta and moving the receiver across leaves every
+    # Remote Rx still on beta-wip, and "not behind" meant no button
+    # ever appeared again - a card strandable by an ordinary merge,
+    # recoverable only over ssh (G8YTZ, 24 Nov 2026). The Remote Rx is
+    # the one machine nobody can get to, so it must not be possible to
+    # strand it from here.
+    branch_differs = bool(theirs and theirs != "-" and ours != "-"
+                          and their_branch and their_branch != "-"
+                          and our_branch and our_branch != "-"
+                          and their_branch != our_branch)
+    slave_changed = slave_code_changed(theirs.rstrip("+"), ours) if behind \
+        else False
+    return {
+        "remote": theirs or None,
+        "remote_branch": their_branch or None,
+        "local": ours,
+        "local_branch": our_branch,
+        "comparable": comparable,
+        "behind": behind,
+        "branch_differs": branch_differs,
+        # True, False, or None when git could not tell us.
+        "slave_changed": slave_changed,
+        # Unknown counts as yes: never withhold a real fix because we
+        # could not prove it was one.
+        "stale": bool(behind and slave_changed is not False),
+        "modified": bool(theirs and theirs.endswith("+")),
+    }
+
+
+def remote_settings_state(i: int) -> dict:
+    """For the panel: is the Slave running what this Master wants?"""
+    st = remote_states[i]
+    want = remote_wanted_settings(i)
+    if not st.get("cfg_capable"):
+        state = "no key on the Slave" if st.get("cfg_capable") is False else "not reported"
+    elif want is None:
+        state = "not set here"
+    elif st.get("cfg_version") == want["body"]["v"]:
+        state = "applied"
+    else:
+        state = "sending"
+    return {"state": state, "applied": st.get("cfg_version"),
+            "wanted": want["body"]["v"] if want else None}
 
 
 def remote_source_monitor(index: int):
@@ -5452,6 +6114,72 @@ def remote_source_monitor(index: int):
 
             for line in data.decode(errors='replace').splitlines():
                 line = line.strip()
+                if line.startswith("CFG"):
+                    # "CFG <version>": the settings the Slave is running,
+                    # or "CFG -" for a Slave with no key, which cannot be
+                    # configured from here (21 Nov 2026).
+                    v = line[3:].strip()
+                    st["cfg_version"] = int(v) if v.isdigit() else None
+                    st["cfg_capable"] = v != "-"
+                    continue
+                if line.startswith("VER"):
+                    # "VER <commit> <branch>": the code the Remote Rx is
+                    # running, so the panel can say whether it is behind
+                    # this receiver. Two fixed fields, "-" when the
+                    # remote has no git metadata to report.
+                    parts = line.split()
+                    was = st.get("version")
+                    st["version"] = parts[1] if len(parts) >= 2 else None
+                    st["branch"] = parts[2] if len(parts) >= 3 else None
+                    # The version changing is how an update reports
+                    # itself finished: there is no acknowledgement to
+                    # wait for, and the Remote Rx restarts to apply it,
+                    # so the next heartbeat is the first word back.
+                    if st.get("update_pending") and st["version"] != was:
+                        print(f"[remote {index}] now running {st['version']}")
+                        st["update_pending"] = None
+                        st["update_result"] = f"updated to {st['version']}"
+                    continue
+                if line.startswith("TUN"):
+                    # "TUN <kind>": which tuner the Remote Rx found on
+                    # its USB. The panel shows the fields that tuner
+                    # actually measures: a Knucker reports SNR and
+                    # bandwidth, a Minitiouner MER and symbol rate, and
+                    # showing one tuner's labels over the other's
+                    # numbers would be worse than showing nothing.
+                    #
+                    # An unknown kind is left as it was rather than
+                    # stored: a newer Remote Rx reporting a tuner this
+                    # receiver has never heard of is better served by a
+                    # Minitiouner's panel than by a blank one.
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] in REMOTE_TUNER_KINDS:
+                        st["tuner"] = parts[1]
+                    continue
+                if line.startswith("NET"):
+                    # "NET <kind> <dbm> <link>": how the Remote Rx is
+                    # attached to the network, with "-" for anything it
+                    # could not read. Three fixed fields.
+                    #
+                    # Here because the RF figures can be immaculate
+                    # while the pictures are broken, and until now the
+                    # panel had no way to say so. 24 Nov 2026: a card at
+                    # 25.1 dB MER and 18.7 dB margin produced grey
+                    # frames and freezes at the repeater, and the cause
+                    # was its Wi-Fi being on a distant AP. Hours went on
+                    # the decoder, the branch, the SD card and the
+                    # encoder before anybody looked at the radio.
+                    #
+                    # An older Remote Rx sends no NET line, which leaves
+                    # these as None and the panel simply omits the row -
+                    # right, because "unknown" and "wired" are different
+                    # things and only one of them is reassuring.
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] in ("wifi", "wired", "-"):
+                        st["net_kind"] = None if parts[1] == "-" else parts[1]
+                        st["net_dbm"] = _remote_int_or_none(parts, 2)
+                        st["net_link"] = _remote_int_or_none(parts, 3)
+                    continue
                 if line.startswith("SITE"):
                     # "SITE <locator> <name>" - locator first because a
                     # name contains spaces and a locator does not, so
@@ -5475,13 +6203,27 @@ def remote_source_monitor(index: int):
                 unlocked_states = {"search", "lost", ""}
                 if len(parts) >= 2 and parts[-1] not in unlocked_states:
                     st["locked"] = True
-                    st["callsign"] = parts[-1]
+                    # The first callsign-like word, as for a Picotuner
+                    # (rx_line_callsign), and the whole name as the
+                    # service. The Slave sends the service name, which
+                    # can be several words: "GB3OO HD" gave the callsign
+                    # "HD" and a blank Service (Bench Tuner, 21 Nov 2026).
+                    # "LOCKED" (no SDT) is a lock with neither.
+                    name = " ".join(parts[1:])
+                    st["callsign"] = rx_line_callsign(parts, unlocked_states)
+                    st["service"] = "" if name == "LOCKED" else name
                     st["frequency"] = parts[0].rstrip("TB")
                 else:
                     st["locked"] = False
                     st["callsign"] = ""
+                    st["service"] = ""
                     if parts:
                         st["frequency"] = parts[0].rstrip("TB")
+            # The reply goes back to the address and port the heartbeat came
+            # from: the Slave's router keeps that path open, so this works
+            # behind NAT with no port forwarding at the Slave's site.
+            remote_send_settings_if_due(index, sock, addr)
+            remote_send_update_if_due(index, sock, addr)
         except socket.timeout:
             pass
         except Exception as e:
@@ -5495,6 +6237,12 @@ def remote_source_monitor(index: int):
 
 # ── Diversity combiner process management ────────────────────
 diversity_enabled: bool = False
+# The receivers were last TUNED as a diversity pair. Outlives
+# diversity_enabled across a Remote Rx being watched (which stops the
+# combining but tunes nothing), and keeps the local Watch buttons greyed
+# until a tune leaves diversity: Justin, 1 Dec 2026, after watching Rx 2
+# back from a Remote gave a lock and no picture.
+diversity_tuned: bool = False
 
 MAX_DIAGNOSTIC_EVENTS = 200
 diagnostics = {
@@ -5847,6 +6595,30 @@ class TriWatchSourcesUpdate(BaseModel):
     rx2: TriWatchRfSourceUpdate
     stream: TriWatchStreamSourceUpdate
 
+class LynxBarConfigUpdate(BaseModel):
+    """How long the Lynx Bar stays up after a new transmission.
+
+    0 means permanently, which is a fair choice for somebody watching a
+    repeater's input rather than a programme: the bar is then a
+    standing readout instead of a notification.
+    """
+    hold_secs: int = 15
+
+
+class OsdConfigUpdate(BaseModel):
+    """How long the rest of the on-screen display - corner boxes, PPM,
+    magic eye - stays up after a new station. 0 is Always (the default,
+    so nobody's screen changes unasked); -1 is Off, a clean picture
+    until the Screen button asks for it. The Lynx Bar's hold_secs takes
+    -1 for Off in the same way.
+
+    Separate from the bar's own setting because they answer different
+    questions: the bar is "who's this?", the rest is the instruments.
+    Asked for by G8KOE, who watches at home and finds them in the way.
+    """
+    hold_secs: int = 0
+
+
 class PathfinderConfigUpdate(BaseModel):
     """Only the three settings worth changing from the UI. The span and
     distance limits stay in config.yaml deliberately - they are tuned
@@ -5877,6 +6649,30 @@ class RemoteSourceConfigUpdate(BaseModel):
     """
     enabled: bool = False
     status_port: int = 10997
+    # The SRT listener's port; 0 = the status port minus 50 (10947), which
+    # is what the Slave assumes too unless its conf says otherwise.
+    srt_port: int = 0
+    # Remote configuration: the key shared with the Slave at build time,
+    # and the settings sent to it. A settings_version is stamped on save.
+    key: str = ""
+    freq_khz: int = 0
+    sr: int = 0
+    name: str = ""
+    locator: str = ""
+    # None means "leave whatever the Remote Rx already has". Not 300:
+    # a default here would push a value at every card the first time
+    # anybody pressed Save on this page.
+    srt_latency: Optional[int] = None
+
+
+class LocalMinitiounerConfigUpdate(BaseModel):
+    """The USB Minitiouner card: a Minitiouner on this receiver's own
+    USB, run by slave/install.sh --local. No port or key here: both are
+    read from /etc/lynx-slave.conf, which the installer wrote."""
+    enabled: bool = False
+    freq_khz: int = 0
+    sr: int = 0
+    name: str = ""
 
 
 class HdhomerunConfigUpdate(BaseModel):
@@ -5899,9 +6695,12 @@ class ConfigUpdateRequest(BaseModel):
     display: Optional[DisplayConfigUpdate] = None
     tri_watch: Optional[TriWatchSourcesUpdate] = None
     pathfinder: Optional[PathfinderConfigUpdate] = None
+    lynx_bar: Optional[LynxBarConfigUpdate] = None
+    osd: Optional[OsdConfigUpdate] = None
     gnss: Optional[GnssConfigUpdate] = None
     squeak: Optional[SqueakConfigUpdate] = None
     remote_source: Optional[RemoteSourceConfigUpdate] = None
+    local_minitiouner: Optional[LocalMinitiounerConfigUpdate] = None
     hdhomerun: Optional[HdhomerunConfigUpdate] = None
 
 # ── Helpers ───────────────────────────────────────────────────
@@ -7002,6 +7801,28 @@ def _start_squeak():
 
 
 
+def _pathfinder_site_for(st):
+    """Where the signal was actually received, as {locator, name}.
+
+    A Remote Rx carries its own locator and name, learned from its SITE
+    heartbeat rather than configured at this end, so the presence of a
+    locator in the source state is what identifies one. Everything else
+    - both local tuners, DVB-T2, a tri-watch RF source - is here, so it
+    takes the configured site.
+
+    This is the whole point of the change: Pathfinder used to plot from
+    home whatever heard the signal, which on a Remote Rx contact drew a
+    path the signal never travelled and a distance that was simply
+    wrong.
+    """
+    loc = str((st or {}).get('locator') or '')
+    if loc:
+        return {'locator': loc, 'name': str((st or {}).get('name') or '')}
+    site = config.get('site', {}) or {}
+    return {'locator': str(site.get('locator') or ''),
+            'name': str(site.get('location') or '')}
+
+
 def _pathfinder_current_source():
     """Which tuner, if any, is currently supplying the displayed picture.
 
@@ -7036,6 +7857,11 @@ def _pathfinder_current_source():
     # A Slave: a receiver at another site, whose telemetry already
     # arrives in the same field names a local tuner uses, so nothing
     # here has to translate anything.
+    # Rx 2 chosen with its Watch button. Checked before the Remote
+    # branch below, which would read 2 as a Remote index of -9, find
+    # nothing, and fall through to describe Rx 1's station instead.
+    if displayed_receiver_id == 2:
+        return (bool(picotuner_state_b.get('locked')), 2, picotuner_state_b)
     if displayed_receiver_id is not None:
         try:
             _idx = displayed_receiver_id - REMOTE_RECEIVER_ID_BASE
@@ -7093,6 +7919,12 @@ def pathfinder_watcher():
                 if cs:
                     prev['callsign'] = cs
                     prev['rcv'] = rcv
+                    # Refreshed on every poll alongside rcv, so it is
+                    # the site of whichever source was carrying the
+                    # picture when the contact ended. The card is
+                    # armed after the lock has gone, by which time
+                    # asking again would find nothing to ask.
+                    prev['site'] = _pathfinder_site_for(st)
                 if not prev['receiving']:
                     # Something is on air again - cancel any card that
                     # is pending or currently showing, and drop the
@@ -7149,7 +7981,8 @@ def pathfinder_watcher():
                 prev['receiving'] = False
                 if prev['callsign']:
                     _pathfinder_arm(prev['callsign'], prev['rcv'],
-                                     dict(prev['telemetry']))
+                                     dict(prev['telemetry']),
+                                     site=prev.get('site'))
         except Exception as e:
             print(f"[map] watcher: {e}")
 
@@ -7295,7 +8128,7 @@ def _pathfinder_on_air_frequency(rcv, reported_mhz):
     return reported_mhz if on_air is None else f"{on_air:.3f}"
 
 
-def _pathfinder_arm(callsign, rcv, telemetry):
+def _pathfinder_arm(callsign, rcv, telemetry, site=None):
     """Looks the station up and arms the card if it has a usable
     locator. The QRZ lookup runs on its own thread - never inline, for
     the same reason tri_watch's name lookup doesn't: a slow or
@@ -7341,7 +8174,12 @@ def _pathfinder_arm(callsign, rcv, telemetry):
             if not grid:
                 print(f"[map] {callsign}: no locator on QRZ - no card")
                 return
-            home = config.get('site', {}).get('locator', '')
+            # From the RECEIVING site, not home. A remote 200km away
+            # would otherwise be measured against the wrong end, and a
+            # contact well inside max_distance_km of the Remote Rx
+            # could be thrown out for being too far from the study.
+            home = (site or {}).get('locator') \
+                or config.get('site', {}).get('locator', '')
             pos_h = lynx_map.locator_to_latlon(home)
             pos_s = lynx_map.locator_to_latlon(grid)
             via_qo100 = _pathfinder_via_qo100(rcv, telemetry)
@@ -7388,6 +8226,7 @@ def _pathfinder_arm(callsign, rcv, telemetry):
 
             pathfinder_tracker.station_unlocked(
                 callsign, grid, name=name, via_qo100=via_qo100,
+                heard_by=[site] if site and site.get('locator') else None,
                 **snapshot)
         except Exception as e:
             print(f"[map] lookup for {callsign} failed: {e}")
@@ -7541,6 +8380,25 @@ def _tri_watch_present():
     land on main.
     """
     return bool(globals().get('tri_watch_enabled'))
+
+
+def _displayed_remote_state():
+    """The state of the Remote Rx on screen, or None.
+
+    For the notifications manager. Only in RF mode and only for an
+    enabled Remote Rx, so a stream or a local tuner on screen gives
+    None and the manager behaves exactly as it always did.
+    """
+    try:
+        rid = displayed_receiver_id
+        if current_mode != "rf" or rid is None or rid < REMOTE_RECEIVER_ID_BASE:
+            return None
+        i = rid - REMOTE_RECEIVER_ID_BASE
+        if 0 <= i < len(remote_states) and remote_states[i]["enabled"]:
+            return remote_states[i]
+    except Exception:
+        pass
+    return None
 
 
 def _stream_is_being_shown():
@@ -8297,6 +9155,8 @@ def _registry_active_id():
         _d = hdhr_active_device or hdhr_default_device_id()
         return f"dvbt:{_d}:0" if _d else None
     if current_mode == "rf":
+        if displayed_receiver_id == 2:
+            return "rf:b"
         if displayed_receiver_id is not None:
             try:
                 return f"slave:{displayed_receiver_id - REMOTE_RECEIVER_ID_BASE}"
@@ -8433,6 +9293,19 @@ def get_status():
             # Whether the overlay may draw the placeholder card (or the
             # SWITCHING caption) when Pathfinder has no map to show.
             "pathfinder_placeholder": bool((config.get('pathfinder') or {}).get('placeholder_card', True)),
+            # How long the Lynx Bar holds before sliding back down; 0
+            # keeps it up. Delivered here rather than read from the
+            # config by the overlay, which has no config of its own -
+            # the same route the pathfinder timings take.
+            "lynx_bar_secs": int((config.get('lynx_bar') or {}).get('hold_secs', 15)),
+            # The button on the receiver page. A copy, not the dict
+            # itself, so a press landing mid-serialisation cannot be
+            # seen half-applied.
+            "lynx_bar_cmd": dict(lynx_bar_cmd),
+            # The rest of the on-screen display: its timeout and the
+            # Screen button, delivered exactly as the bar's are.
+            "osd_secs": int((config.get('osd') or {}).get('hold_secs', 0)),
+            "osd_cmd": dict(osd_cmd),
             "squeak": _squeak_status(),
             # Something to show, settled with the Video Switching card's
             # settle times: what it switches on, whether or not Companion
@@ -8449,6 +9322,7 @@ def get_status():
             "locked": picotuner_state["locked"],
             "callsign": picotuner_state["callsign"],
             "callsign_name": qrz_first_name(picotuner_state["callsign"]),
+            "callsign_locator": qrz_grid(picotuner_state["callsign"]),
             "frequency": picotuner_state["frequency"],
             "downlink_frequency": on_air_frequency(1),
             "lnb_lo_khz": get_converter(1)["lo_khz"],
@@ -8491,11 +9365,44 @@ def get_status():
             {
                 "index": i,
                 "enabled": st["enabled"],
+                # The USB Minitiouner on this box, and a placeholder slot
+                # nobody has switched on (no panel drawn for that).
+                "local": remote_is_local(i),
+                "hidden": remote_is_hidden(i),
+                "installed": (bool(local_slave_conf().get("KEY"))
+                              if remote_is_local(i) else None),
                 "online": remote_online(i),
                 "locked": st["locked"],
                 "callsign": st["callsign"],
+                "service": st.get("service", ""),
                 "frequency": st["frequency"],
                 "rx1": st["rx1_raw"],
+                # How the video is arriving: SRT with its link figures, or
+                # plain UDP on the shared port (21 Nov 2026).
+                "link": _slave_link_for(i),
+                # Which tuner is out there, so the panel can label the
+                # fields that tuner measures rather than the ones a
+                # Minitiouner would.
+                "tuner": st.get("tuner", "minitiouner"),
+                # Set only for a tuner the Remote Rx can see but cannot
+                # drive. The panel shows this instead of a row set full
+                # of dashes, which would read as a broken aerial.
+                "tuner_note": REMOTE_TUNER_UNDRIVEN.get(
+                    st.get("tuner", "minitiouner")),
+                # How it reaches the network. All three are null for a
+                # Remote Rx that sends no NET line, and the panel then
+                # shows no row at all rather than guessing.
+                "net_kind": st.get("net_kind"),
+                "net_dbm": st.get("net_dbm"),
+                "net_link": st.get("net_link"),
+                "settings": remote_settings_state(i),
+                # What the Remote Rx is running, and whether that
+                # matches this receiver. "behind" is only ever True when
+                # both ends actually reported a commit: an unknown
+                # version is not evidence of being out of date. "stale"
+                # narrows that to a change in code the Remote Rx runs,
+                # and is what the Update button switches on.
+                "version": remote_version_state(i),
                 "name": remote_display_name(i),
                 "locator": st["locator"],
                 "status_port": st["status_port"],
@@ -8511,6 +9418,7 @@ def get_status():
                 # than the second — or never, which is what
                 # happened while nothing asked.
                 "callsign_name": qrz_first_name(st["callsign"]),
+                "callsign_locator": qrz_grid(st["callsign"]),
                 # Only the fields the Slave has actually sent. A
                 # Slave with no quality port simply has none of
                 # these, which reads differently from a Slave
@@ -8543,6 +9451,8 @@ def get_status():
         ),
         "diversity": {
             "enabled": diversity_enabled,
+            # Tuned as a pair, even while a Remote Rx is watched.
+            "tuned": diversity_tuned,
             # rcv=2's own native status — only meaningful while
             # diversity mode is active, but harmless to include the
             # (idle/offline) values otherwise rather than special-
@@ -8558,6 +9468,7 @@ def get_status():
                 "downlink_frequency": on_air_frequency(2),
                 "lnb_lo_khz": get_converter(2)["lo_khz"],
                 "callsign_name": qrz_first_name(picotuner_state_b["callsign"]),
+                "callsign_locator": qrz_grid(picotuner_state_b["callsign"]),
                 "frequency": picotuner_state_b["frequency"],
                 "mer": picotuner_state_b["mer"],
                 "margin": picotuner_state_b["margin"],
@@ -8592,6 +9503,210 @@ def get_status():
     #         status["ryde"] = {"available": False}
     
     return status
+
+def _num(v, scale=1.0):
+    """A tuner field ("9.2", "1304.072", "-61.5 dBm", "") as a number, or 0."""
+    try:
+        return float(str(v).split()[0]) * scale
+    except (ValueError, IndexError, TypeError):
+        return 0.0
+
+
+def snmp_values():
+    """The lynxRx branch of LYNX-MIB (mibs/LYNX-MIB.txt), flat, for the
+    SNMP agent (tools/lynx-rx-snmp-agent.py) and the MIC page.
+
+    Built from the same state the receiver page shows: whichever receiver
+    is on screen (Rx 1, Rx 2 or a Remote Rx) supplies the station and
+    signal; a stream supplies its own name. (G8YTZ, 12 Dec 2026.)"""
+    active = active_receiver_id()
+    on = _in_use_status().get("active", False)
+    st, source = None, ""
+    name = loc = ""
+    remote = None
+    if current_mode == "rf":
+        if active is not None and active >= 11:
+            i = active - 11
+            if 0 <= i < len(remote_states):
+                remote = remote_states[i]
+                st, source = remote, remote_display_name(i)
+        elif active == 2:
+            st, source = picotuner_state_b, "Rx 2"
+        else:
+            st, source = picotuner_state, "Rx 1"
+            # No Picotuner here (none has answered since start) but a USB
+            # Minitiouner on the box: that is the receiver, not "Rx 1"
+            # (GB3OO's 5C, G8YTZ 12 Dec 2026).
+            if not picotuner_state.get("last_seen"):
+                for i, r in enumerate(remote_states):
+                    if r.get("enabled") and remote_is_local(i):
+                        remote = r
+                        st, source = r, remote_display_name(i)
+                        break
+    elif current_mode == "stream":
+        source = current_stream_name or ""
+    locked = bool(st and st.get("locked"))
+    callsign = st.get("callsign", "") if locked else ""
+    sig = st if locked else {}          # no leftover figures from an unlocked tuner
+    if callsign:
+        name, loc = qrz_first_name(callsign) or "", qrz_grid(callsign) or ""
+    if remote is not None:
+        freq_mhz = _num(remote.get("frequency"))
+    elif st is not None:
+        freq_mhz = (_num(on_air_frequency(2 if st is picotuner_state_b else 1))
+                    or _num(st.get("frequency")))
+    else:
+        freq_mhz = 0.0
+    # What it is tuned to, searching or not: a Remote Rx's own frequency, or
+    # the receiver's last tune (on-air kHz, as resumed at start-up).
+    tuned_khz = tuned_sr = 0
+    rcfgs = remote_sources_cfg()
+    if remote is not None:
+        tuned_khz = int(round(_num(remote.get("frequency")) * 1000))
+        i = remote_states.index(remote)
+        if i < len(rcfgs):
+            tuned_sr = int(_num(rcfgs[i].get("sr")))
+    elif st is picotuner_state:
+        last = load_last_state() or {}
+        if last.get("mode") == "rf":
+            tuned_khz = int(_num(last.get("freq")))
+            tuned_sr = int(_num(last.get("sr")))
+    elif st is picotuner_state_b:
+        tuned_khz = int(round(_num(on_air_frequency(2)) * 1000))
+    vin = video_in_info or {}
+    video = ""
+    if vin.get("height"):
+        fps = vin.get("fps") or 0
+        video = f"{vin['height']}{'i' if vin.get('interlaced') else 'p'}{round(fps) if fps else ''}"
+        video += f" {vin.get('codec') or ''}".rstrip()
+    if not video and locked and sig.get("codec"):
+        # Not decoding it here: the tuner's own report of what is coming in.
+        video = str(sig.get("codec")).upper().replace("HEVC", "H265").replace("AVC", "H264")
+    audio = ""
+    if current_mode == "stream":
+        audio = (get_live_stream_info().get("audio_codec") or "").upper()
+    elif locked:
+        audio = str(st.get("audio_codec") or "").upper()
+    # A Picotuner fault only where there is a Picotuner: one that has
+    # answered since Lynx started, or none of anything else to receive with.
+    # GB3OO's 5C has only a USB Minitiouner (a local Remote Rx), and read
+    # "tuner offline" all the time (G8YTZ, 12 Dec 2026).
+    has_pt = bool(picotuner_state.get("last_seen")) or not any(
+        r.get("enabled") for r in remote_states)
+    if current_mode == "rf" and not picotuner_state["online"] and remote is None and has_pt:
+        state = 4
+    elif on or locked:
+        # Locked counts as receiving even when the picture is not on this
+        # receiver's screen (a USB Minitiouner nobody has selected, a box
+        # sending its stream on): the station is there (G8YTZ, 12 Dec 2026).
+        state = 1
+    elif current_mode in ("rf", "stream", "dvbt"):
+        state = 2
+    else:
+        state = 3
+    brd = board_info or {}
+    try:
+        load = round(os.getloadavg()[0] * 100 / (os.cpu_count() or 1))
+    except OSError:
+        load = 0
+    try:
+        import shutil as _sh
+        free_mb = _sh.disk_usage("/").free // (1 << 20)
+    except OSError:
+        free_mb = 0
+    commit, branch = lynx_local_version()
+    enabled = [i for i, r in enumerate(remote_states)
+               if r.get("enabled") and not remote_is_hidden(i)]
+    rows = []
+    for n, i in enumerate(enabled, 1):
+        r = remote_states[i]
+        up = remote_online(i)
+        rows.append({"index": n, "name": remote_display_name(i),
+                     "state": 1 if up and r.get("locked") else 2 if up else 3,
+                     "callsign": r.get("callsign", "") if r.get("locked") else "",
+                     "frequency_khz": int(_num(r.get("frequency"), 1000)),
+                     "locator": r.get("locator", "") or "",
+                     "sr": int(_num((rcfgs[i] if i < len(rcfgs) else {}).get("sr")))})
+    return {
+        "state": state, "mode": current_mode or "idle", "source": source,
+        "callsign": callsign, "operator": name, "locator": loc,
+        # One frequency and one symbol rate (G8YTZ, 12 Dec 2026): where it is
+        # tuned or scanning while it searches, the station's once locked.
+        "frequency_khz": (int(round(freq_mhz * 1000)) if locked and freq_mhz
+                          else int(round(freq_mhz * 1000)) or tuned_khz),
+        "symbol_rate": (int(_num(sig.get("symbol_rate"))) if locked else 0)
+                       or int(_num((st or {}).get("symbol_rate"))) or tuned_sr,
+        "mer_centi": int(round(_num(sig.get("mer"), 100))),
+        "margin_centi": int(round(_num(sig.get("margin"), 100))),
+        "level_deci": int(round(_num(sig.get("dbm"), 10))),
+        "modcod": str(sig.get("modcod") or ""),
+        "video": video, "audio": audio,
+        "tuner_online": bool(picotuner_state["online"]),
+        "diversity": bool(diversity_enabled), "tri_watch": bool(tri_watch_enabled),
+        "player_restarts": int(diagnostics["mpv_restarts_total"]),
+        "cpu_temp_deci": int(round((brd.get("temp_c") or 0) * 10)),
+        "fan_pct": int(brd.get("fan_pct") or 0),
+        "uptime_s": int(time.time() - diagnostics["started_at"]),
+        "cpu_load_pct": load, "disk_free_mb": int(free_mb),
+        "version": f"{branch} {commit}",
+        "batc_online": bool(batc_health["online"]),
+        "remotes": len(rows), "remotes_down": sum(1 for r in rows if r["state"] == 3),
+        "remote_rows": rows,
+    }
+
+
+@app.get("/api/snmp", tags=["Status"],
+         summary="The receiver's SNMP values (LYNX-MIB lynxRx), flat",
+         description="What tools/lynx-rx-snmp-agent.py serves over SNMP. "
+                     "Read by the agent every few seconds, never by snmpd itself.")
+def get_snmp():
+    v = snmp_values()
+    v["oids"] = snmp_oids(v)
+    return v
+
+
+# The lynxRx branch of mibs/LYNX-MIB.txt: object number -> (key in
+# snmp_values(), SNMP type). Kept here rather than in the agent, so a new
+# object needs only an update, never sudo to reinstall the agent (which
+# just serves "oids" as it finds them).
+SNMP_BASE = ".1.3.6.1.4.1.8072.9999.1.2"
+SNMP_SCALARS = {
+    1: ("state", "integer"), 2: ("mode", "string"), 3: ("source", "string"),
+    4: ("callsign", "string"), 5: ("operator", "string"), 6: ("locator", "string"),
+    7: ("frequency_khz", "gauge"), 8: ("symbol_rate", "gauge"), 9: ("mer_centi", "integer"),
+    10: ("margin_centi", "integer"), 11: ("level_deci", "integer"), 12: ("modcod", "string"),
+    13: ("video", "string"), 14: ("audio", "string"), 15: ("tuner_online", "truth"),
+    16: ("diversity", "truth"), 17: ("tri_watch", "truth"), 18: ("player_restarts", "counter"),
+    19: ("cpu_temp_deci", "integer"), 20: ("fan_pct", "gauge"), 21: ("uptime_s", "gauge"),
+    22: ("cpu_load_pct", "gauge"), 23: ("disk_free_mb", "gauge"), 24: ("version", "string"),
+    25: ("batc_online", "truth"), 26: ("remotes", "gauge"), 27: ("remotes_down", "gauge"),
+}
+SNMP_REMOTE_COLUMNS = {1: ("index", "integer"), 2: ("name", "string"), 3: ("state", "integer"),
+                       4: ("callsign", "string"), 5: ("frequency_khz", "gauge"),
+                       6: ("locator", "string"), 7: ("sr", "gauge")}
+
+
+def _snmp_typed(typ, v):
+    if typ == "truth":
+        return "integer", 1 if v else 2
+    if typ == "counter":
+        return typ, int(v or 0) % (1 << 32)
+    if typ in ("gauge", "integer"):
+        return typ, max(0, int(v or 0)) if typ == "gauge" else int(v or 0)
+    return "string", str(v if v is not None else "").replace("\n", " ")
+
+
+def snmp_oids(v):
+    """[[oid, type, value]] in OID order, for the agent to serve as is."""
+    out = []
+    for n, (key, typ) in SNMP_SCALARS.items():
+        out.append([f"{SNMP_BASE}.{n}.0", *_snmp_typed(typ, v.get(key))])
+    rows = v.get("remote_rows") or []
+    for col, (key, typ) in SNMP_REMOTE_COLUMNS.items():
+        for row in rows:
+            out.append([f"{SNMP_BASE}.30.1.{col}.{int(row['index'])}", *_snmp_typed(typ, row.get(key))])
+    return out
+
 
 @app.get("/api/diagnostics", tags=["Status"],
          summary="Get mpv restart/stop diagnostics",
@@ -8750,6 +9865,12 @@ class PathfinderTestRequest(BaseModel):
     mer: str = "9.4"
     modcod: str = "QPSK 2/3"
     symbol_rate: str = "333"
+    # Which site or sites heard it, each {"locator": "...", "name":
+    # "..."}. Left out, the card plots from whichever source is
+    # currently selected, exactly as a real contact would. Given, it
+    # plots from these - which is the only way to see a two-leg
+    # diversity card without owning two receive sites.
+    heard_by: Optional[List[Dict[str, str]]] = None
 
 
 @app.get("/api/audio/monitors", tags=["Control"],
@@ -8777,6 +9898,50 @@ def api_audio_devices():
     }
 
 
+@app.post("/api/remote/{index}/update", tags=["RF Reception"],
+          summary="Tell a Remote Rx to update itself",
+          description="Queues a signed update command, sent in reply to the "
+                      "Remote Rx's next heartbeat, so nothing needs a port "
+                      "open at its site. The Remote Rx fetches this "
+                      "receiver's branch, refuses the update unless the new "
+                      "code compiles and starts, and restores the previous "
+                      "version if the new one fails to stay running. "
+                      "Progress is reported by the version on its panel.")
+def remote_update(index: int):
+    if index < 0 or index >= len(remote_states):
+        raise HTTPException(status_code=404, detail=f"no Remote Rx {index}")
+    cfgs = remote_sources_cfg()
+    if index < len(cfgs) and cfgs[index].get("local"):
+        raise HTTPException(status_code=400,
+                            detail="the USB Minitiouner runs from this "
+                                   "receiver's own code: Update Now updates it")
+    key = str(cfgs[index].get("key") or "").strip() if index < len(cfgs) else ""
+    if not key:
+        raise HTTPException(status_code=400,
+                            detail="no key for this Remote Rx: it cannot be "
+                                   "sent commands")
+    st = remote_states[index]
+    if not remote_online(index):
+        raise HTTPException(status_code=400,
+                            detail="this Remote Rx is not currently heard "
+                                   "from, so nothing can be sent to it")
+    ver = remote_version_state(index)
+    # Only ever to the branch this receiver is on. A Remote Rx is
+    # deliberately not given an arbitrary ref to fetch: it is the one
+    # machine nobody can get to if it goes wrong.
+    ref = ver["local_branch"]
+    if not ref or ref == "-":
+        raise HTTPException(status_code=400,
+                            detail="this receiver is not a git checkout, so "
+                                   "it has no branch to point the Remote Rx at")
+    st["update_pending"] = {"v": int(time.time()), "ref": ref,
+                            "at": time.time()}
+    st["update_result"] = None
+    print(f"[remote {index}] update to {ref} queued, sending on next heartbeat")
+    return {"ok": True, "ref": ref,
+            "detail": "queued; it is sent on the next heartbeat"}
+
+
 @app.post("/api/pathfinder/test", tags=["Status"],
           summary="Show a test end-of-contact map card",
           description="Arms the end-of-contact map for the given callsign "
@@ -8798,11 +9963,29 @@ def pathfinder_test(req: PathfinderTestRequest):
     # installation: set the switch, POST a distant locator, watch the
     # card. Without that the globe could only ever be seen by someone
     # who already had the hardware working.
+    # No sites given: use whatever is actually on screen, so a test
+    # card lands where a real one would. That makes this endpoint a
+    # check of the Remote Rx plotting too, not only of the layout.
+    heard = req.heard_by
+    if not heard:
+        _recv, _rcv, _st = _pathfinder_current_source()
+        site = _pathfinder_site_for(_st)
+        heard = [site] if site.get('locator') else None
+    bad = [h.get('locator') for h in (heard or [])
+           if lynx_map.locator_to_latlon(h.get('locator') or '') is None]
+    if bad:
+        raise HTTPException(status_code=400,
+                            detail="unusable receiving locator(s): "
+                                   + ", ".join(repr(b) for b in bad))
     pathfinder_tracker.station_unlocked(
         req.callsign, req.locator, name=req.name or None, mer=req.mer,
-        modcod=req.modcod, symbol_rate=req.symbol_rate,
+        modcod=req.modcod, symbol_rate=req.symbol_rate, heard_by=heard,
         via_qo100=bool(config.get('pathfinder', {}).get('qo100_test', False)))
-    home = config.get('site', {}).get('locator', '')
+    # Measured from the site that heard it, which is what the card now
+    # draws. Reporting the distance from home would disagree with the
+    # picture on the screen.
+    home = ((heard or [{}])[0].get('locator')
+            or config.get('site', {}).get('locator', ''))
     pos_h = lynx_map.locator_to_latlon(home)
     dist = lynx_map.haversine_km(*pos_h, *pos) if pos_h else None
     return {
@@ -8811,11 +9994,80 @@ def pathfinder_test(req: PathfinderTestRequest):
         "locator": req.locator,
         "distance_km": round(dist, 1) if dist is not None else None,
         "home_locator": home,
+        "heard_by": heard,
         "appears_in_secs": pathfinder_tracker.delay_secs,
         "visible_for_secs": pathfinder_tracker.duration_secs,
         "note": None if home else
                 "site.locator is not set in the config - no card can be drawn",
     }
+
+
+# A Lynx Bar button press, left here for the overlay to collect.
+#
+# The overlay is a separate process with no server of its own, so a
+# press travels the only way anything reaches it: in the /api/status
+# payload. It is a TOKEN rather than a flag because the web app has no
+# way of knowing whether the overlay collected one - with a flag, the
+# server would have to guess when to clear it, and would either lose a
+# press or replay it. A number the overlay compares against the last
+# one it saw cannot do either.
+lynx_bar_cmd = {"token": 0, "action": "toggle"}
+
+
+class LynxBarCommand(BaseModel):
+    action: str = "toggle"
+
+
+@app.post("/api/lynx-bar", tags=["Status"],
+          summary="Show, hide or toggle the Lynx Bar",
+          description="Asks the on-screen overlay to bring the Lynx Bar up "
+                      "or send it away. 'toggle' is what the button on the "
+                      "receiver page sends; 'show' and 'hide' are there for "
+                      "anything driving the receiver from outside, such as a "
+                      "Companion button.\n\n"
+                      "The press is handed to the overlay on its next status "
+                      "poll, so it lands within a fraction of a second. A "
+                      "bar brought up this way still auto-hides on the "
+                      "configured hold; one sent away this way goes now, "
+                      "whatever the hold says - the person pressing the "
+                      "button has spoken more recently than the settings "
+                      "page did. Returns ok even when no overlay is "
+                      "running: the web app cannot see it, and has nothing "
+                      "to report about it.")
+def lynx_bar_press(req: Optional[LynxBarCommand] = None):
+    action = ((req.action if req else None) or "toggle").strip().lower()
+    if action not in ("toggle", "show", "hide"):
+        raise HTTPException(status_code=400,
+                            detail="action must be toggle, show or hide")
+    lynx_bar_cmd["action"] = action
+    lynx_bar_cmd["token"] += 1
+    return {"ok": True, "action": action, "token": lynx_bar_cmd["token"]}
+
+
+# The Screen button, by the same token scheme as the Lynx Bar's above.
+osd_cmd = {"token": 0, "action": "toggle"}
+
+
+@app.post("/api/osd", tags=["Status"],
+          summary="Show, hide or toggle the on-screen display",
+          description="Asks the overlay to bring the on-screen display "
+                      "(corner boxes, PPM, magic eye) up or take it away, "
+                      "independently of the Lynx Bar. 'toggle' is what the "
+                      "Screen button on the receiver page sends; 'show' and "
+                      "'hide' are for anything driving the receiver from "
+                      "outside, such as a Companion button.\n\n"
+                      "Brought up by hand, it stays for the configured "
+                      "timeout (15 seconds if the setting is Off); taken "
+                      "away by hand, it stays away until the next station "
+                      "or the next press. Takes an empty body.")
+def osd_press(req: Optional[LynxBarCommand] = None):
+    action = ((req.action if req else None) or "toggle").strip().lower()
+    if action not in ("toggle", "show", "hide"):
+        raise HTTPException(status_code=400,
+                            detail="action must be toggle, show or hide")
+    osd_cmd["action"] = action
+    osd_cmd["token"] += 1
+    return {"ok": True, "action": action, "token": osd_cmd["token"]}
 
 
 class QrzTestRequest(BaseModel):
@@ -9495,13 +10747,13 @@ def config_page():
                     </div>
                 </div>
                 <div class="card mb-3">
-                    <div class="card-header">&#x1F4E1; Slave Rx (remote receiver)</div>
+                    <div class="card-header">&#x1F4E1; Remote Rx</div>
                     <div class="card-body">
                         <p class="text-muted small">
-                            Accepts tuner status from a receiver at another site, sent over
-                            the network, so a repeater can have an RF input somewhere it has
-                            no antenna. The remote end is a converted MiniTiouner and a Pi
-                            running the Lynx-Slave-Rx software.
+                            A receiver at another site, sending its picture and tuner status
+                            here over the network, so a repeater can have an RF input somewhere
+                            it has no antenna. The remote end is a Minitiouner and a Pi Zero 2 W:
+                            see slave/README.md in the Lynx repository.
                         </p>
                         <div class="form-check form-switch mb-3">
                             <input class="form-check-input" type="checkbox" id="rs-enabled">
@@ -9511,16 +10763,80 @@ def config_page():
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="rs-status-port">Status port</label>
                                 <input type="number" min="1024" max="65535" step="1" class="form-control form-control-sm" id="rs-status-port">
-                                <div class="small text-muted mt-1">Must not be 9997</div>
+                                <div class="small text-muted mt-1">Not 9997: that is this receiver's own Picotuner.</div>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="rs-srt-port">SRT port</label>
+                                <input type="number" min="0" max="65535" step="1" class="form-control form-control-sm" id="rs-srt-port" placeholder="status port − 50">
+                                <div class="small text-muted mt-1">Blank: status port minus 50 (<span id="rs-srt-derived">10947</span>). Forward this UDP port for a Remote Rx off-site.</div>
+                            </div>
+                        </div>
+                        <div class="fw-semibold small mt-3 mb-1">Settings sent to the Remote Rx</div>
+                        <p class="text-muted small mb-2">
+                            Sent in reply to its heartbeat, so no port is needed at its site. It keeps them
+                            through a power cut. Needs the key printed when the Remote Rx was installed.
+                        </p>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="rs-freq">Frequency (kHz)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="rs-freq" placeholder="1304000">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="rs-sr">Symbol rate (kS/s)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="rs-sr" placeholder="2000">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="rs-name">Name</label>
+                                <input type="text" maxlength="40" class="form-control form-control-sm" id="rs-name" placeholder="Remote Rx">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="rs-locator">Locator</label>
+                                <input type="text" maxlength="10" class="form-control form-control-sm" id="rs-locator" placeholder="JO01AJ">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="rs-latency">SRT latency (ms)</label>
+                                <input type="number" min="20" max="8000" step="10" class="form-control form-control-sm" id="rs-latency" placeholder="300">
+                                <div class="small text-muted mt-1">How long SRT may spend recovering lost packets. Blank leaves the Remote Rx's own setting alone. Raise it (1000) for a site on Wi-Fi or a poor link: the cost is that much extra delay.</div>
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small mb-1" for="rs-key">Key</label>
+                                <input type="password" autocomplete="off" class="form-control form-control-sm" id="rs-key" placeholder="from the Remote Rx's install">
                             </div>
                         </div>
                         <div id="rs-warning" class="alert alert-warning py-2 px-2 small mb-2" style="display:none;"></div>
-                        <div class="text-muted small mb-2">
-                            9997 is the port this receiver's own Picotuner uses. A Slave
-                            sending there would collide with it, so the Slave gets its own.
-                        </div>
-                        <button class="btn btn-save" onclick="saveRemoteSource()">Save Slave Rx settings</button>
+                        <button class="btn btn-save" onclick="saveRemoteSource()">Save Remote Rx settings</button>
                         <span id="rs-status" class="save-status ms-2"></span>
+                    </div>
+                </div>
+                <div class="card mb-3">
+                    <div class="card-header">&#x1F50C; USB Minitiouner</div>
+                    <div class="card-body">
+                        <p class="text-muted small">
+                            A Minitiouner plugged into this receiver's own USB. It gets its own panel,
+                            separate from the Picotuner and from any Remote Rx. Not a diversity input:
+                            diversity stays with the Picotuner pair. Install it once on this receiver
+                            with <code>~/lynx/slave/install.sh --local</code>; there is no port or key to enter.
+                        </p>
+                        <div class="form-check form-switch mb-3">
+                            <input class="form-check-input" type="checkbox" id="lm-enabled">
+                            <label class="form-check-label" for="lm-enabled">Enabled</label>
+                        </div>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="lm-freq">Frequency (kHz)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="lm-freq" placeholder="1249000">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1" for="lm-sr">Symbol rate (kS/s)</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="lm-sr" placeholder="1500">
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small mb-1" for="lm-name">Name</label>
+                                <input type="text" maxlength="40" class="form-control form-control-sm" id="lm-name" placeholder="USB Minitiouner">
+                            </div>
+                        </div>
+                        <button class="btn btn-save" onclick="saveLocalMinitiouner()">Save USB Minitiouner settings</button>
+                        <span id="lm-status" class="save-status ms-2"></span>
                     </div>
                 </div>
                 <div class="card mb-3">
@@ -9557,6 +10873,13 @@ def config_page():
                         </div>
                         <button class="btn btn-save" onclick="savePathfinder()">Save Pathfinder settings</button>
                         <span id="pf-status" class="save-status ms-2"></span>
+                        <hr class="my-3">
+                        <div class="fw-semibold small mb-1">Lynx Bar and on-screen display</div>
+                        <p class="text-muted small mb-2">
+                            Their timeouts are on the receiver page now, each beside its
+                            own button, since they are set at the same moment the buttons
+                            are pressed. Set both to Off there for a clean picture at home.
+                        </p>
                         <hr class="my-3">
                         <div class="fw-semibold small mb-1">Switch placeholder card</div>
                         <div class="form-check form-switch mb-2">
@@ -10390,9 +11713,47 @@ async function loadCurrentConfig() {
             }
         } catch (e) { /* the card still works without it */ }
 
-        const rs = cfg.remote_source || {};
-        document.getElementById('rs-enabled').checked = rs.enabled === true;
-        document.getElementById('rs-status-port').value = rs.status_port ?? 10997;
+        // The first Remote Rx: remote_sources[0] once saved, remote_source
+        // on an older config. Every field must come from the same place:
+        // saving moves the config to remote_sources and drops
+        // remote_source, so reading Enabled from the old key showed it
+        // off after a save, and the next save wrote it off for real -
+        // the Remote Rx then vanished at the next restart (21 Nov 2026).
+        const lm = cfg.local_minitiouner || {};
+        document.getElementById('lm-enabled').checked = lm.enabled === true;
+        // A value saved before freqBoxToKhz() existed may be 1000 times
+        // too big; show it as it was meant so the next Save corrects it.
+        const lmKhz = lm.freq_khz > 100000000 ? lm.freq_khz / 1000 : lm.freq_khz;
+        document.getElementById('lm-freq').value = lmKhz || '';
+        document.getElementById('lm-sr').value = lm.sr || '';
+        document.getElementById('lm-name').value = lm.name || '';
+
+        const rs0 = (cfg.remote_sources && cfg.remote_sources[0]) || cfg.remote_source || {};
+        document.getElementById('rs-enabled').checked = rs0.enabled === true;
+        document.getElementById('rs-status-port').value = rs0.status_port ?? 10997;
+        document.getElementById('rs-srt-port').value = rs0.srt_port ? rs0.srt_port : '';
+        document.getElementById('rs-freq').value = rs0.freq_khz || '';
+        document.getElementById('rs-sr').value = rs0.sr || '';
+        document.getElementById('rs-name').value = rs0.name || '';
+        document.getElementById('rs-locator').value = rs0.locator || '';
+        // Blank, not 300, when unset: blank MEANS "leave the card's own
+        // value alone", and showing a default here would turn opening
+        // the page and pressing Save into a silent change.
+        document.getElementById('rs-latency').value = rs0.srt_latency || '';
+        document.getElementById('rs-key').value = rs0.key || '';
+        // The second tuning figure is not the same quantity on both
+        // tuners: a Minitiouner takes a symbol rate in kS/s, a Knucker
+        // a channel bandwidth in kHz. Labelled "Symbol rate (kS/s)"
+        // regardless, the box asks for 333 and means two different
+        // things depending on what is plugged in at the far end.
+        //
+        // Only relabelled once the Remote Rx has actually said what it
+        // is. Before that it keeps the Minitiouner wording, which is
+        // what every Remote Rx built so far is.
+        remoteSrLabel();
+        // Remembered so the save can say whether a restart is really
+        // needed, rather than mentioning one every time.
+        window.__rsPortAtLoad = rs0.status_port ?? 10997;
         updateRemoteSourceWarning();
         document.getElementById('rs-status-port').addEventListener('input', updateRemoteSourceWarning);
 
@@ -10401,6 +11762,8 @@ async function loadCurrentConfig() {
         document.getElementById('pf-delay').value = pf.delay_secs ?? 2;
         document.getElementById('pf-duration').value = pf.duration_secs ?? 30;
         document.getElementById('pf-placeholder').checked = pf.placeholder_card !== false;
+        // ?? not ||, so a stored 0 ("keep it up") survives being read
+        // back: 0 is falsy and || would quietly turn it into 15.
         updatePathfinderWarning();
         // Which placeholder card is in place isn't part of the config
         // (it's a file, not a setting), so it's fetched separately.
@@ -10876,6 +12239,15 @@ function updateRemoteSourceWarning() {
     // appear to report things it never sent.
     const el = document.getElementById('rs-warning');
     const port = parseInt(document.getElementById('rs-status-port').value, 10);
+    // The derived SRT port, shown live. It used to be hard-coded at
+    // 10947, so changing the status port left the hint stating a number
+    // that was no longer true - which is how an evening got spent
+    // chasing a port mismatch that the page itself had invented.
+    const derived = document.getElementById('rs-srt-derived');
+    if (derived) {
+        derived.textContent = (Number.isFinite(port) && port > 1074)
+                              ? String(port - 50) : '\u2014';
+    }
     if (port === 9997) {
         el.textContent = 'Port 9997 belongs to this receiver and its own ' +
                           'Picotuner. Choose another - 10997 is the default.';
@@ -10917,6 +12289,66 @@ async function saveHdhr() {
     }
 }
 
+async function remoteSrLabel() {
+    // Relabel the second tuning box for whatever tuner the Remote Rx
+    // has reported. Only ever away from the Minitiouner wording: that
+    // is the HTML default and what every Remote Rx built so far is, so
+    // a failure here leaves the box saying what it always said.
+    try {
+        const r = await fetch('/api/status');
+        if (!r.ok) return;
+        const s = await r.json();
+        const rem = (s.remotes || [])[0];
+        if (!rem || rem.tuner !== 'knucker') return;
+        const lab = document.querySelector('label[for="rs-sr"]');
+        if (lab) lab.textContent = 'Bandwidth (kHz)';
+        const box = document.getElementById('rs-sr');
+        if (box) box.placeholder = '1000';
+    } catch (e) {
+        // Leave the label alone. A wrong label is worse than a
+        // general one.
+    }
+}
+
+// The box is in kHz, like the tuning boxes on the Rx page (Justin,
+// 2 Dec 2026: the MHz box here was the odd one out, and 438000 typed
+// into it saved 438 GHz). A figure typed in MHz (438.0) is still taken:
+// no DATV band is below 10 MHz, so anything under 10000 was meant as
+// MHz. The box is rewritten so the page shows what was saved.
+function freqBoxToKhz(id) {
+    const box = document.getElementById(id);
+    let v = parseFloat(box.value) || 0;
+    if (v > 0 && v < 10000) {
+        v = v * 1000;
+        box.value = Math.round(v);
+    }
+    return Math.round(v);
+}
+
+async function saveLocalMinitiouner() {
+    const statusEl = document.getElementById('lm-status');
+    statusEl.textContent = 'Saving...';
+    statusEl.className = 'save-status text-muted';
+    try {
+        const body = { local_minitiouner: {
+            enabled: document.getElementById('lm-enabled').checked,
+            freq_khz: freqBoxToKhz('lm-freq'),
+            sr: parseInt(document.getElementById('lm-sr').value, 10) || 0,
+            name: document.getElementById('lm-name').value.trim()
+        }};
+        const r = await fetch('/api/config', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+        });
+        if (!r.ok) throw new Error(await r.text());
+        statusEl.textContent = 'Saved. The Minitiouner retunes within seconds.';
+        statusEl.className = 'save-status text-success';
+    } catch (e) {
+        statusEl.textContent = 'Save failed - see console.';
+        statusEl.className = 'save-status text-danger';
+        console.error(e);
+    }
+}
+
 async function saveRemoteSource() {
     const statusEl = document.getElementById('rs-status');
     statusEl.textContent = 'Saving...';
@@ -10924,13 +12356,32 @@ async function saveRemoteSource() {
     try {
         const body = { remote_source: {
             enabled: document.getElementById('rs-enabled').checked,
-            status_port: parseInt(document.getElementById('rs-status-port').value, 10)
+            status_port: parseInt(document.getElementById('rs-status-port').value, 10),
+            srt_port: parseInt(document.getElementById('rs-srt-port').value, 10) || 0,
+            freq_khz: freqBoxToKhz('rs-freq'),
+            sr: parseInt(document.getElementById('rs-sr').value, 10) || 0,
+            name: document.getElementById('rs-name').value.trim(),
+            locator: document.getElementById('rs-locator').value.trim().toUpperCase(),
+            srt_latency: parseInt(document.getElementById('rs-latency').value, 10) || null,
+            key: document.getElementById('rs-key').value.trim()
         }};
         const r = await fetch('/api/config', {
             method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
         });
         if (!r.ok) throw new Error(await r.text());
-        statusEl.textContent = 'Saved - restart required.';
+        // Only mention a restart when one is genuinely needed. The
+        // frequency, the second tuning figure, the name and the
+        // locator are signed and pushed to the Remote Rx in reply to
+        // its next heartbeat, and it applies them within seconds. Only
+        // the status port needs a restart here, because the monitor
+        // thread binds it once at start-up. Saying "needs a restart"
+        // after every save taught people to restart for changes that
+        // never required it.
+        const portChanged = parseInt(document.getElementById('rs-status-port').value, 10)
+                            !== window.__rsPortAtLoad;
+        statusEl.textContent = portChanged
+            ? 'Saved. The status port changed, so this receiver needs a restart to listen on it.'
+            : 'Saved. Pushed to the Remote Rx - it applies them within seconds.';
         statusEl.className = 'save-status text-success';
     } catch (e) {
         statusEl.textContent = 'Save failed - see console.';
@@ -11877,8 +13328,19 @@ def tune(req: TuneRequest):
     # working fine, since it never touched this lock at all — exactly
     # what was reported after a burst of rapid, overlapping preset/
     # stream switches.
-    global _tune_lock_handed_off, switch_generation
+    global _tune_lock_handed_off, switch_generation, programme_wanted
     switch_generation += 1          # anything still waiting on a picture gives way
+    # A tune from the front panel starts on programme 1, as a television
+    # does on changing channel. The choice used to survive a re-tune to
+    # the same frequency and symbol rate, and 1 Dec 2026 that left mpv
+    # asking for the GB3OO test's programme 2 from a station on 437 MHz
+    # that has no programme 2: no picture at all, and with a programme
+    # chosen the freeze checks stand down, so nothing recovered it. Lynx's
+    # own re-tunes (resume, recovery) do not come through here and keep
+    # the choice.
+    if programme_wanted:
+        print("[programme] tuned by hand - back to programme 1")
+        programme_wanted = None
     if not tune_lock.acquire(timeout=15):
         raise HTTPException(status_code=503, detail="Another tune operation is already in progress — please try again shortly")
     _tune_lock_handed_off = False
@@ -11895,6 +13357,7 @@ def tune(req: TuneRequest):
 def _tune_impl(req: TuneRequest):
     global displayed_receiver_id
     global current_mode, current_preset, diversity_enabled, _tune_lock_handed_off
+    global diversity_tuned
     cfg = config['picotuner']
     is_diversity = req.plug.lower() == "diversity"
 
@@ -12036,6 +13499,7 @@ def _tune_impl(req: TuneRequest):
         kill_mpv()
         start_diversity_combiner()
         diversity_enabled = True
+        diversity_tuned = True
     else:
         record_commanded_tune(int(getattr(req, 'rcv', 1) or 1), req.freq,
                               req.sr, req.lnb_lo_khz, req.plug)
@@ -12059,12 +13523,30 @@ def _tune_impl(req: TuneRequest):
             # output, which would just waste CPU on both Picotuner
             # sockets for no reason.
             stop_diversity_combiner()
+        # Leaving diversity for Rx 1 alone: Rx 2 is detuned, as Rx 1 is
+        # for a stream. Left on the pair's frequency it showed a lock
+        # and offered a Watch that gave no picture (1 Dec 2026). Not
+        # under Tri-Watch, which tunes Rx 2 for itself, and not when it
+        # is Rx 2 being tuned now.
+        if ((diversity_enabled or diversity_tuned) and not tri_watch_enabled
+                and int(getattr(req, 'rcv', 1) or 1) != 2):
+            picotuner_rcv2_cmd(
+                f"[to@wh] rcv={picotuner_rcv('b')} fplug=b offset=0 freq=0 srate=333",
+                cfg)
+            print("[tune] left diversity - Rx 2 detuned")
         diversity_enabled = False
+        diversity_tuned = False
     
     global rf_tuned_at
     rf_tuned_at = time.time()
     current_mode = "rf"
-    displayed_receiver_id = None
+    # Tuning clears a Remote, and tuning Rx 1 returns the picture to
+    # Rx 1 - you tuned it, so you want to see it. But retuning Rx 2
+    # while watching Rx 2 must not snatch the picture back to Rx 1.
+    displayed_receiver_id = 2 if (
+        displayed_receiver_id == 2
+        and int(getattr(req, 'rcv', 1) or 1) == 2
+        and not diversity_enabled) else None
     if req.lnb_lo_khz:
         current_preset = f"{req.freq/1000:.3f} MHz (LNB LO {req.lnb_lo_khz/1000:.3f} MHz) / {req.sr} kS/s"
     else:
@@ -12164,6 +13646,8 @@ def tune_dvbt(req: DvbtTuneRequest):
 def _tune_dvbt_impl(req: DvbtTuneRequest):
     global current_mode, current_preset, displayed_receiver_id
     global diversity_enabled, mpv_running_for_rf, _tune_lock_handed_off
+    global diversity_tuned
+    diversity_tuned = False
 
     # The device that can do this modulation, chosen before anything else
     # so every step below - the cover, the OSD state, the tune, the saved
@@ -12171,8 +13655,9 @@ def _tune_dvbt_impl(req: DvbtTuneRequest):
     _dev = hdhr_device_for(req.modulation, req.device_id)
     hdhr_choose_tuner(_dev)
     source = hdhr_source(_dev)
-    global hdhr_active_device
+    global hdhr_active_device, hdhr_tuned_modulation
     hdhr_active_device = _dev
+    hdhr_tuned_modulation = req.modulation
 
     # Lynx is changing source, so whatever was being received is no
     # longer being listened to - same reason and same placement as in
@@ -12420,30 +13905,23 @@ def mpv_programmes() -> list:
                      "playing, from mpv's own tracks. More than one when the "
                      "transmitter sends a second programme (Lynx-Tx's 4K carousel).")
 def api_programmes():
-    """The programmes on what is tuned: mpv's, or the remembered list.
+    """The programmes in what is playing now, from mpv: the picker shows
+    only when there are two or more.
 
-    Remembered per tune, like a television's channel scan, and kept on disk
-    (config/lynx_programmes.json). mpv only knows the programmes it saw in
-    its first second, and a transmitter coming on air starts its second
-    programme a few seconds after the first (Lynx-Tx's carousel), so when a
-    signal returned Lynx offered only programme 1 until a re-tune (10 Nov
-    2026). Lynx for Enigma2 does the same thing by scanning once and zapping
-    by service. Choosing a remembered programme restarts mpv, which by then
-    finds it on air. A restart's moment without tracks is covered too."""
+    Justin's rule (1 Dec 2026): the box appears only when the current
+    stream is sending two programmes. It used to fall back on a list
+    remembered per tune, so that a second programme starting a few
+    seconds after mpv did could still be chosen; tied to the frequency,
+    that offered a GB3OO test's two programmes on a single-programme
+    station on the same frequency. The remembered list is still written
+    (api_programme() can restart mpv onto a programme from it) but is no
+    longer shown."""
     progs = mpv_programmes()
-    key = _programme_key_str()
-    known = _programmes_known().get(key) or []
-    if len(progs) >= 2 and (_programmes_strip(progs) != known or
-                            time.time() - (_programmes_cache or {}).get(key, {}).get("seen", 0) > 3600):
-        _programmes_remember(key, progs)
-        known = _programmes_strip(progs)
-    if len(progs) < len(known):
-        on = {x["program"] for x in progs}
-        sel = next((x["program"] for x in progs if x.get("selected")), None)
-        want = (programme_wanted or {}).get("program")
-        chosen = want or sel or known[0]["program"]
-        progs = [dict(x, selected=(x["program"] == chosen), on_air=(x["program"] in on or None))
-                 for x in known]
+    if len(progs) >= 2:
+        key = _programme_key_str()
+        if (_programmes_strip(progs) != (_programmes_known().get(key) or []) or
+                time.time() - (_programmes_cache or {}).get(key, {}).get("seen", 0) > 3600):
+            _programmes_remember(key, progs, _programme_station())
     return {"programmes": progs}
 
 
@@ -12477,10 +13955,21 @@ def _programmes_strip(progs: list) -> list:
             for x in progs]
 
 
-def _programmes_remember(key: str, progs: list):
+def _programme_station() -> str:
+    """The callsign of what is on screen, "" for a stream or when none
+    has been decoded. Stored with a remembered programme list, which is
+    only trusted again for the same station."""
+    if current_mode != "rf":
+        return ""
+    st = receiver_state(active_receiver_id() or 1) or {}
+    return (st.get("callsign") or "").strip().upper()
+
+
+def _programmes_remember(key: str, progs: list, station: str = ""):
     _programmes_known()                       # loads, and drops the expired
     known = _programmes_cache
-    known[key] = {"programmes": _programmes_strip(progs), "seen": time.time()}
+    known[key] = {"programmes": _programmes_strip(progs), "seen": time.time(),
+                  "station": station}
     try:
         PROGRAMMES_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = PROGRAMMES_PATH.with_suffix(".tmp")
@@ -13015,8 +14504,17 @@ def _start_stream_impl(req: StreamRequest):
     # because the stream happens to be on screen right now. The
     # RF/network bandwidth this normally frees up is a deliberate,
     # accepted trade-off for anyone who's turned this on.
-    if not tri_watch_enabled:
+    # A Remote Rx arrives by this path too, and is NOT a stream in that
+    # sense: it is another receiver, and the local tuners carry on as they
+    # were, so that their Watch buttons can put them straight back on
+    # screen. Detuned, Rx 1 came back from a Remote "on screen" with an
+    # Unlocked magic eye over a good signal, tuned to nothing (1 Dec 2026).
+    is_remote_rx = req.url == f"udp://@:{REMOTE_VIDEO_OUT_PORT}"
+    if not tri_watch_enabled and not is_remote_rx:
         picotuner_cmd(f"[to@wh] rcv={picotuner_rcv('a')} fplug=a offset=0 freq=0 srate=333")
+        global diversity_tuned
+        diversity_tuned = False
+    if not tri_watch_enabled:
         # Same reasoning as the detune above, and as _tune_impl()'s own
         # switching-away-from-diversity branch: a combiner left running
         # with nothing consuming its output reads both Picotuner TS
@@ -13212,6 +14710,69 @@ def select_remote_source(index: int):
     current_mode = "rf"
     displayed_receiver_id = REMOTE_RECEIVER_ID_BASE + index
     return result
+
+
+DIVERSITY_WATCH_NOTE = ("In diversity mode - leave diversity first (tune a "
+                        "single receiver) to watch one tuner")
+
+
+@app.post("/api/receiver/{rid}/watch", tags=["RF Reception"],
+          summary="Put a local receiver on screen",
+          description="The local-tuner twin of a Remote Rx's Watch button. "
+                      "Switches the picture without retuning anything: the "
+                      "tuner keeps doing exactly what it was doing, and mpv "
+                      "is pointed at it once its lock is confirmed.\n\n"
+                      "Refused in diversity (leave it first by tuning a "
+                      "single receiver), under Tri-Watch, which chooses "
+                      "what is on screen itself, and outside RF mode, where "
+                      "returning to a tuner means tuning it.")
+def watch_local_receiver(rid: int):
+    global displayed_receiver_id, mpv_running_for_rf, rf_tuned_at
+    if rid not in (1, 2):
+        raise HTTPException(status_code=404,
+                            detail="Local receivers are 1 and 2; a Remote Rx "
+                                   "uses /api/remote/{index}/select")
+    if tri_watch_enabled:
+        raise HTTPException(status_code=409,
+                            detail="Tri-Watch is choosing what is on screen")
+    if current_mode != "rf":
+        raise HTTPException(status_code=409,
+                            detail="Not in RF mode - tune or choose a preset "
+                                   "to return to a receiver")
+    # Justin, 1 Dec 2026: no Watch in diversity - leave it first. Watching
+    # one tuner out of a combined pair, or the pair back from a Remote Rx,
+    # both went wrong in testing (an unlocked eye over a good signal, Rx 2
+    # marked on screen); a tune is the one clean way out of diversity.
+    if diversity_enabled or diversity_tuned:
+        raise HTTPException(status_code=409, detail=DIVERSITY_WATCH_NOTE)
+    if rid == 2 and not picotuner_state_b.get("locked"):
+        # Outside diversity and Tri-Watch nothing tunes Rx 2, so
+        # watching it would be a cover with nothing behind it.
+        raise HTTPException(status_code=409,
+                            detail="Rx 2 is not locked on anything")
+    target = 2 if rid == 2 else None
+    if not tune_lock.acquire(timeout=5):
+        raise HTTPException(status_code=503,
+                            detail="Busy with a tune - try again")
+    try:
+        if displayed_receiver_id == target and mpv_running_for_rf:
+            return {"ok": True, "receiver": rid, "changed": False}
+        # The same hand-off a tune does, without the tune: raise the
+        # cover, drop the old picture, and let rf_mpv_lifecycle_monitor
+        # start mpv on the new receiver once its lock is confirmed. It
+        # asks active_receiver() and current_rf_target_port(), which
+        # both follow displayed_receiver_id, so nothing here has to
+        # choose a port. rf_tuned_at makes it ignore the first 1.5 s,
+        # so it cannot start mpv on the OLD receiver's lock state.
+        start_transition_cover()
+        displayed_receiver_id = target
+        rf_tuned_at = time.time()
+        kill_mpv()
+        mpv_running_for_rf = False
+    finally:
+        tune_lock.release()
+    return {"ok": True, "receiver": rid, "changed": True,
+            "on_screen": active_receiver_id()}
 
 
 @app.post("/api/streams/refresh", tags=["Streaming"],
@@ -14089,6 +15650,11 @@ def update_config(req: ConfigUpdateRequest):
         if req.pathfinder is not None:
             on_disk.setdefault('pathfinder', {}).update(req.pathfinder.model_dump())
 
+        if req.lynx_bar is not None:
+            on_disk.setdefault('lynx_bar', {}).update(req.lynx_bar.model_dump())
+        if req.osd is not None:
+            on_disk.setdefault('osd', {}).update(req.osd.model_dump())
+
         # tri_watch: rebuilds just the `sources` list and top-level
         # `enabled` flag from whichever of Rx1/Rx2/stream are actually
         # enabled in the submitted form - every other tri_watch field
@@ -14151,11 +15717,18 @@ def update_config(req: ConfigUpdateRequest):
         # live and takes effect on the next card.
         if req.squeak is not None:
             on_disk.setdefault('squeak', {}).update(req.squeak.model_dump())
-        # Slave Rx: needs a restart either way, so nothing is applied
-        # live here. The monitor thread is only started at boot if this
-        # is enabled, and it binds its port once at that moment -
+        # Slave Rx. Only the STATUS PORT needs a restart: the monitor
+        # thread is started at boot and binds that port once, and
         # rebinding a socket underneath a running thread is real work
-        # for a setting that gets changed once.
+        # for a setting changed once in a Remote Rx's life.
+        #
+        # Everything else here is applied without one. The frequency,
+        # the second tuning figure, the name and the locator are signed
+        # and sent to the Remote Rx in reply to its next heartbeat, and
+        # it applies them in seconds - which is the whole point of
+        # configuring a Remote Rx from this end. The comment here used
+        # to say a restart was needed "either way", which was true when
+        # it was written and had not been true for some time.
         # Writes the FIRST Slave, and migrates the config to list form
         # while doing it. The card only edits one; the Slaves page will
         # edit them all, and building a list editor here that is about
@@ -14184,9 +15757,25 @@ def update_config(req: ConfigUpdateRequest):
             if not isinstance(srcs, list) or not srcs:
                 existing = on_disk.get('remote_source')
                 srcs = [dict(existing)] if isinstance(existing, dict) and existing else [{}]
-            srcs[0].update(req.remote_source.model_dump())
+            new = req.remote_source.model_dump()
+            # Stamp the time of saving as the settings version whenever
+            # anything the Slave runs (or its key) changes. Time always goes
+            # up, even after a config restore, and the Slave only ever
+            # accepts a newer version.
+            if any(srcs[0].get(k) != new.get(k) for k in REMOTE_CFG_FIELDS + ("key",)):
+                new["settings_version"] = int(time.time())
+            srcs[0].update(new)
             on_disk['remote_sources'] = srcs
             on_disk.pop('remote_source', None)
+        if req.local_minitiouner is not None:
+            lm = dict(on_disk.get('local_minitiouner') or {})
+            new = req.local_minitiouner.model_dump()
+            # Same versioning as a Remote Rx: the time of saving, only
+            # when something the Minitiouner runs changed.
+            if any(lm.get(k) != new.get(k) for k in ("freq_khz", "sr", "name")):
+                new["settings_version"] = int(time.time())
+            lm.update(new)
+            on_disk['local_minitiouner'] = lm
 
         tmp_path = str(CONFIG_PATH) + ".tmp"
         with open(tmp_path, 'w') as f:
@@ -14194,6 +15783,11 @@ def update_config(req: ConfigUpdateRequest):
         os.replace(tmp_path, CONFIG_PATH)
 
         config = on_disk  # reload in-memory immediately - site fields take effect right away
+        if req.remote_source is not None or req.local_minitiouner is not None:
+            try:
+                remote_apply_enabled()
+            except Exception as e:
+                print(f"[remote] could not apply Enabled: {type(e).__name__}: {e}")
         # Refresh rate: live, on save (3 Nov 2026). Only the rate changes,
         # not the size, which a screen return has always done live.
         if req.display is not None:
@@ -14285,6 +15879,45 @@ def web_ui():
                    class="btn btn-sm btn-outline-light disabled"
                    aria-disabled="true"
                    title="QuickLynx is switched off. It shows the QO-100 wideband spectrum and lets you click a signal to tune this receiver to it. Turn it on in Config to use it.">&#x1F4E1; QuickLynx</a>
+                <!-- Last in the row on purpose: the four before it go
+                     somewhere, this one acts on the television. Momentary,
+                     not a drawn toggle - the web app cannot see whether the
+                     bar is up (the overlay owns that, and auto-hides on its
+                     own), and a button drawn as pressed after the bar had
+                     slid away would be worse than no indication at all. -->
+                <button type="button" class="btn btn-sm btn-outline-light"
+                        id="lynxbar-btn" onclick="onLynxBarClick()"
+                        title="Show or hide the Lynx Bar on the screen. It slides up from the bottom with frequency, symbol rate, mode, codec, MER and margin, then hides itself again.">&#x2139;&#xFE0F; Lynx Bar</button>
+                <!-- Each button's timeout sits beside it, not in Config:
+                     it is set by the same person, at the same moment, as
+                     the button is pressed. Saved as soon as it changes. -->
+                <select class="form-select form-select-sm" id="lb-hold"
+                        style="width:auto;" onchange="saveHolds()"
+                        title="How long the Lynx Bar stays up after a new station. Off: it only appears when you press the button.">
+                    <option value="-1">Off</option>
+                    <option value="8">8 s</option>
+                    <option value="15">15 s</option>
+                    <option value="30">30 s</option>
+                    <option value="60">60 s</option>
+                    <option value="0">Keep up</option>
+                </select>
+                <!-- Its twin for everything else on the picture: the
+                     callsign and frequency boxes, the PPM and the magic
+                     eye. Momentary for the same reason as the Lynx Bar
+                     button - the overlay owns whether they are showing. -->
+                <button type="button" class="btn btn-sm btn-outline-light"
+                        id="osd-btn" onclick="onOsdClick()"
+                        title="Show or hide the on-screen display - the callsign and frequency boxes, the PPM meter and the magic eye.">&#x1F4FA; Screen</button>
+                <select class="form-select form-select-sm" id="osd-hold"
+                        style="width:auto;" onchange="saveHolds()"
+                        title="How long the on-screen display stays up after a new station. Off: a clean picture until you press the button.">
+                    <option value="-1">Off</option>
+                    <option value="8">8 s</option>
+                    <option value="15">15 s</option>
+                    <option value="30">30 s</option>
+                    <option value="60">60 s</option>
+                    <option value="0">Always</option>
+                </select>
             </div>
             <small class="text-muted" id="site-name"></small>
             <!-- Diversity: replaces the site-name line above with a highlighted stats box while diversity mode is active -->
@@ -14377,7 +16010,7 @@ def web_ui():
         <!-- RF Tuning -->
         <div class="col-md-4">
             <div class="card">
-                <div class="card-header">&#x1F4FB; RF Reception (Picotuner)</div>
+                <div class="card-header" id="rf-reception-header">&#x1F4FB; RF Reception (Picotuner)</div>
                 <div class="card-body">
                     <!-- Presets -->
                     <h6 class="text-muted">Presets</h6>
@@ -14523,10 +16156,10 @@ def web_ui():
 
             <!-- Slave Receivers -->
             <div class="card mt-3">
-                <div class="card-header">&#x1F4E1; Slave Receivers</div>
+                <div class="card-header">&#x1F4E1; Remote Receivers</div>
                 <div class="card-body p-0">
                     <div id="slave-list" style="max-height: 300px; overflow-y: auto;">
-                        <div class="text-muted small p-3">Loading Slaves...</div>
+                        <div class="text-muted small p-3">Loading Remote Rx...</div>
                     </div>
                 </div>
             </div>
@@ -14837,7 +16470,14 @@ async function onLnbToneClick(plug) {
     }
 }
 
-function setPanelState(headerId, bodyId, label, state) {
+// Panels a human has opened or closed by hand, keyed by body id.
+// undefined means "follow the lock", true and false mean somebody
+// decided. Held here rather than read back off the element because the
+// status poll rewrites the panel two or three times a second, and
+// anything inferred from the DOM at that rate is a race.
+const panelManual = {};
+
+function setPanelState(headerId, bodyId, label, state, extra) {
     // One place sets the header, its badge and whether the body is shown,
     // so a header can never disagree with what is underneath it - which
     // is precisely how the Rx 1 panel came to be headed "Tuner Rx 1"
@@ -14854,12 +16494,52 @@ function setPanelState(headerId, bodyId, label, state) {
     const [cls, text] = badges[state] || badges.offline;
     const h = document.getElementById(headerId);
     if (h) {
-        h.innerHTML = label +
+        // "extra" is anything that must stay reachable while the body
+        // is hidden - the Remote Rx Update button, at the time of
+        // writing. Floated like the badge, so it lands beside it.
+        const drawn = label +
             '<span class="badge ' + cls + '" style="float:right; font-size:0.75em;">' +
-            text + '</span>';
+            text + '</span>' + (extra || '');
+        // Only when it changed. Rewriting the header on every poll
+        // replaces any button in it, and a button replaced between
+        // press and release swallows the click - Watch and Update
+        // alike. Compared against what was last WRITTEN, because the
+        // browser normalises innerHTML and it would never match.
+        if (h.dataset.drawn !== drawn) {
+            h.innerHTML = drawn;
+            h.dataset.drawn = drawn;
+        }
+        // Click the header to open a panel that is not locked, or shut
+        // one that is. Bound once: innerHTML above replaces the
+        // header's CONTENTS on every poll, but not the header itself,
+        // so a listener on the element survives - and an onclick
+        // written into that innerHTML would be rebuilt two or three
+        // times a second for no reason.
+        if (!h.dataset.toggleBound) {
+            h.dataset.toggleBound = '1';
+            h.style.cursor = 'pointer';
+            h.addEventListener('click', () => {
+                const el = document.getElementById(bodyId);
+                if (!el) return;
+                panelManual[bodyId] = (el.style.display === 'none');
+                el.style.display = panelManual[bodyId] ? '' : 'none';
+            });
+        }
     }
     const b = document.getElementById(bodyId);
-    if (b) b.style.display = (state === 'locked') ? '' : 'none';
+    // Closed unless locked, so the panel list stays scannable at a
+    // glance - opening every unlocked panel was tried and left a column
+    // of panels full of dashes.
+    //
+    // Unless somebody has said otherwise by clicking, which wins and
+    // keeps winning: the poll runs two or three times a second, so a
+    // panel opened by hand that was not also remembered would shut
+    // again before it could be read.
+    if (b) {
+        const manual = panelManual[bodyId];
+        b.style.display = (manual === undefined ? state === 'locked' : manual)
+                          ? '' : 'none';
+    }
 }
 
 // Video badges - see patch_video_badges.py.
@@ -14981,6 +16661,7 @@ async function updateStatus() {
 
         renderVideoBadges(s.lynx?.video_in, s.lynx?.video_out);
         renderBoardBadge(s.lynx?.board);
+        syncHolds(s);
 
         // Locator badge - value AND provenance (GPS vs configured),
         // per the task: the two must always be shown together, since
@@ -15095,9 +16776,26 @@ async function updateStatus() {
         // from another repeater under a heading claiming it was this
         // receiver's own tuner. The stream has its own panel further
         // down; it was simply gated to Tri-Watch until now.
+        // The same button on the Picotuner's own card, which is the
+        // twin of the Remote Receivers card and so where a Watch button
+        // is looked for first. Rx 1, or the pair in diversity.
+        const rfHdr = document.getElementById('rf-reception-header');
+        if (rfHdr) {
+            const html = '&#x1F4FB; RF Reception (Picotuner)'
+                       + (pt.online ? localWatchHtml(1, s) : '');
+            // Only when it changed, so a click is never lost to a redraw.
+            // Compared against what was last WRITTEN, not innerHTML: the
+            // browser normalises innerHTML (entities become characters),
+            // so that comparison never matches and redraws every poll.
+            if (rfHdr.dataset.drawn !== html) {
+                rfHdr.innerHTML = html;
+                rfHdr.dataset.drawn = html;
+            }
+        }
         setPanelState('status-panel-header', 'status-panel',
                       '&#x1F4E1; Tuner Rx 1',
-                      !pt.online ? 'offline' : (locked ? 'locked' : 'idle'));
+                      !pt.online ? 'offline' : (locked ? 'locked' : 'idle'),
+                      pt.online ? localWatchHtml(1, s) : '');
 
         if (!pt.online) {
             panel.innerHTML = '<div class="text-danger small text-center mt-2">Picotuner offline</div>';
@@ -15184,7 +16882,8 @@ async function updateStatus() {
             // input is actually working.
             setPanelState('status-panel-b-header', 'status-panel-b',
                           '&#x1F4E1; Tuner Rx 2',
-                          (b.online && b.locked) ? 'locked' : (b.online ? 'idle' : 'offline'));
+                          (b.online && b.locked) ? 'locked' : (b.online ? 'idle' : 'offline'),
+                          b.online ? localWatchHtml(2, s) : '');
             // Live combining stats - the combiner's own rolling window,
             // not a cumulative-since-start figure. Diversity-only,
             // deliberately not shown for tri_watch - there's no
@@ -15214,9 +16913,14 @@ async function updateStatus() {
             // it is simply not tuned to anything outside diversity or
             // Tri-Watch. Red is reserved for genuinely unreachable, which
             // for Rx 2 means the Picotuner itself being off.
+            // Locked is still possible here: something can tune rcv 2
+            // through the API, and its Watch button exists for exactly
+            // that case. Reported as it is rather than assumed idle.
+            const bPlain = div.tuner_b || {};
             setPanelState('status-panel-b-header', 'status-panel-b',
                           '&#x1F4E1; Tuner Rx 2',
-                          pt.online ? 'idle' : 'offline');
+                          !pt.online ? 'offline' : (bPlain.locked ? 'locked' : 'idle'),
+                          pt.online ? localWatchHtml(2, s) : '');
         }
 
         // tri_watch: the stream's own info, shown independently of Rx1's
@@ -15298,32 +17002,132 @@ async function updateStatus() {
         remotes.forEach(function (rem) {
             const id = 'remote-' + rem.index;
             let panel = document.getElementById(id);
+            // A placeholder Remote Rx slot (only there to keep the USB
+            // Minitiouner's index fixed): no panel until it is switched on.
+            if (rem.hidden) {
+                if (panel) panel.remove();
+                return;
+            }
             if (!panel) {
                 panel = document.createElement('div');
                 panel.className = 'card mt-2';
                 panel.id = id;
                 panel.innerHTML =
-                    '<div class="card-header" id="' + id + '-header">&#x1F4E1; Slave Rx</div>' +
+                    '<div class="card-header" id="' + id + '-header">&#x1F4E1; Remote Rx</div>' +
                     '<div class="card-body" id="' + id + '-status"></div>';
                 remoteHost.appendChild(panel);
             }
-            // A configured but disabled Slave is hidden rather than
-            // shown as offline: it is switched off deliberately, which
-            // is not a fault and should not look like one.
-            if (!rem.enabled) { panel.style.display = 'none'; return; }
-            panel.style.display = '';
-            const st = !rem.online ? 'offline' : (rem.locked ? 'locked' : 'idle');
             // Locator in the header rather than as a row: it is the one
             // thing a Slave has that a local receiver does not, and putting
             // it in the rows is what stopped the two panels looking alike.
-            const label = '&#x1F4E1; ' + (rem.name || 'Slave Rx')
+            // The USB Minitiouner is on this box: a plug, not a dish, and
+            // no locator, so it never reads as a site somewhere else.
+            const label = rem.local
+                ? '&#x1F50C; ' + (rem.name || 'USB Minitiouner')
+                : '&#x1F4E1; ' + (rem.name || 'Remote Rx')
                         + (rem.locator ? ' — ' + rem.locator : '');
-            setPanelState(id + '-header', id + '-status', label, st);
-            // Deliberately the local receiver's row set, in its order and
-            // with its units. A Slave sends the same fields under the same
-            // tags, so anything that reads differently here is a fault
-            // rather than a difference worth preserving.
-            const rows = [
+            // Shown like every other panel, used or not (21 Nov 2026). A
+            // Remote Rx switched off in Config says so instead of vanishing,
+            // which looked exactly like a fault.
+            if (!rem.enabled) {
+                setPanelState(id + '-header', id + '-status', label, 'offline');
+                document.getElementById(id + '-status').innerHTML =
+                    '<div class="text-muted small">Switched off in Config ('
+                    + (rem.local ? 'USB Minitiouner' : 'Remote Rx') + ': Enabled).</div>';
+                return;
+            }
+            if (rem.local && rem.installed === false) {
+                setPanelState(id + '-header', id + '-status', label, 'offline');
+                document.getElementById(id + '-status').innerHTML =
+                    '<div class="text-muted small">Not installed yet: run '
+                    + '<code>~/lynx/slave/install.sh --local</code> on this receiver.</div>';
+                return;
+            }
+            // The Update button goes in the HEADER, not in the rows
+            // below. setPanelState hides the body of a panel that is
+            // not locked, so a button in the rows was invisible on
+            // exactly the Remote Rx that most needed it: the one that
+            // is unlocked, deaf or misbehaving. The protocol had no
+            // such restriction - the heartbeat and the update command
+            // never cared about lock - but the interface did, which
+            // from the operator's side is the same thing.
+            const vr = rem.version;
+            // "stale", not "behind": the Remote Rx holds a checkout of
+            // this whole repository, so its commit stops matching ours
+            // after any change at all, documentation included. Pressing
+            // Update restarts the service and writes to the card's SD,
+            // so the button appears only when something the Remote Rx
+            // actually runs has changed.
+            //
+            // It ALSO appears when the two are on different branches,
+            // with a different word on it. The update command only
+            // ever points a Remote Rx at this receiver's own branch,
+            // so the same button does the job - but calling it Update
+            // would be wrong, because it may well be going backwards.
+            //
+            // Without this, merging beta-wip into beta and moving the
+            // receiver across strands every Remote Rx on beta-wip with
+            // no button, for ever, recoverable only over ssh. The one
+            // machine nobody can reach must not be strandable from
+            // here (G8YTZ, 24 Nov 2026).
+            const moveTo = vr && vr.branch_differs ? vr.local_branch : null;
+            // Never on the USB Minitiouner: it runs this receiver's own
+            // checkout, which Update Now looks after.
+            const hdrBtn = (!rem.local && vr && (vr.stale || moveTo))
+                ? '<button class="btn btn-sm btn-danger py-0 px-2" '
+                  + 'style="float:right; margin-right:8px; font-size:0.75em;" '
+                  // stopPropagation so pressing it can never also
+                  // act on the panel it is sitting on.
+                  + 'onclick="event.stopPropagation(); updateSlave('
+                  + rem.index + ')">'
+                  + (moveTo ? 'Move to ' + moveTo : 'Update') + '</button>'
+                : '';
+            const st = !rem.online ? 'offline' : (rem.locked ? 'locked' : 'idle');
+            // Watch sits beside Update: every receiver panel, local or
+            // Remote, now says in its own header whether it is the one
+            // on screen and offers to put it there.
+            setPanelState(id + '-header', id + '-status', label, st,
+                          hdrBtn + remoteWatchHtml(rem, s));
+            // A Knucker is a DVB-T/T2 receiver and measures different
+            // things, so it gets the HDHomeRun's row set rather than the
+            // Minitiouner's: the same rows, labels and units as the
+            // HDHomeRun panel already uses, because that is the other
+            // DVB-T/T2 receiver here and two DVB-T/T2 panels that read
+            // differently would be a fault.
+            //
+            // The dash tests are "not null and not empty" rather than
+            // truthy, deliberately: 0 % is a real reading from a tuner
+            // that has lost the signal, and a truthy test would show it
+            // as a dash - which looks like a tuner saying nothing
+            // instead of one saying zero.
+            const val = v => (v !== null && v !== undefined && v !== '') ? v : null;
+            // A tuner the Remote Rx can name but not drive. Say so,
+            // rather than drawing a Minitiouner's rows with a dash in
+            // every one: that reads as a signal problem and sends
+            // somebody up a ladder to check an aerial that is fine.
+            const rows = rem.tuner_note ? [
+                ['Tuner',       rem.tuner_note],
+                ['Frequency',   rem.frequency ? rem.frequency + ' MHz' : '—'],
+                ['Receiving',   'nothing — no driver for this tuner here'],
+                ['Fix',         'slave/install.sh --picotuner on that card'],
+                ['Updatable',   'yes — the fix can arrive by Update'],
+            ] : rem.tuner === 'knucker' ? [
+                ['Callsign',    rem.callsign || '—'],
+                ['Service',     rem.service || '—'],
+                ['Frequency',   rem.frequency ? rem.frequency + ' MHz' : '—'],
+                ['Bandwidth',   val(rem.bandwidth) !== null ? rem.bandwidth + ' kHz' : '—'],
+                ['Standard',    rem.standard || '—'],
+                ['Mode',        rem.modcod || '—'],
+                ['SNR',         val(rem.snr) !== null ? rem.snr + ' dB' : '—'],
+                ['Level',       val(rem.ssi) !== null ? rem.ssi + ' %' : '—'],
+                ['SNQ',         val(rem.sqi) !== null ? rem.sqi + ' %' : '—'],
+                ['PER',         val(rem.per) !== null ? rem.per : '—'],
+            ] : [
+                // A Minitiouner Remote Rx: deliberately the local
+                // receiver's row set, in its order and with its units. It
+                // sends the same fields under the same tags, so anything
+                // that reads differently here is a fault rather than a
+                // difference worth preserving.
                 ['Callsign',    rem.callsign || '—'],
                 ['Service',  rem.service || '—'],
                 ['Provider',    rem.programme || '—'],
@@ -15340,6 +17144,80 @@ async function updateStatus() {
                 // says so more honestly than something invented.
                 ['Firmware',    '—'],
             ];
+            // The link back to here (21 Nov 2026): SRT with its health,
+            // or plain UDP on the LAN.
+            const lk = rem.link;
+            if (lk && lk.transport === 'SRT') {
+                if (lk.connected) {
+                    rows.push(['Link', 'SRT, port ' + lk.port]);
+                    rows.push(['Round trip', lk.rtt_ms != null ? lk.rtt_ms + ' ms' : '—']);
+                    rows.push(['Link rate', lk.mbps != null ? lk.mbps.toFixed(2) + ' Mb/s' : '—']);
+                    rows.push(['SRT latency', lk.latency_ms != null ? lk.latency_ms + ' ms' : '—']);
+                    rows.push(['Lost / resent / dropped', lk.lost + ' / ' + lk.resent + ' / ' + lk.dropped]);
+                } else {
+                    rows.push(['Link', 'SRT, waiting on port ' + lk.port + (lk.error ? ' (' + lk.error + ')' : '')]);
+                }
+            } else if (lk && lk.transport === 'UDP') {
+                rows.push(['Link', 'UDP (LAN)']);
+            }
+            // OUTSIDE the link block on purpose. This is a property of
+            // the Remote Rx, not of the SRT session, and it was first
+            // written inside it - so every time the link flickered the
+            // signal reading vanished with it (G8YTZ, 24 Nov 2026).
+            // That is exactly backwards: the moment the link drops is
+            // the moment you most want to know the radio is weak.
+            //
+            // Drawn whenever the Remote Rx has reported one, connected
+            // or not. Older units report nothing and get no row, which
+            // is honest: "unknown" and "wired" are different things and
+            // only one of them is reassuring.
+            if (rem.net_kind === 'wifi') {
+                const s = rem.net_dbm != null
+                    ? rem.net_dbm + ' dBm' + (
+                        rem.net_dbm >= -60 ? ' — strong'
+                        : rem.net_dbm >= -70 ? ' — fine'
+                        : rem.net_dbm >= -80 ? ' — marginal, expect loss'
+                        : ' — poor, expect loss')
+                    : 'signal unknown';
+                rows.push(['Wi-Fi', s]);
+            } else if (rem.net_kind === 'wired') {
+                rows.push(['Network', 'wired']);
+            }
+            const se = rem.settings;
+            if (se && se.state !== 'not reported') {
+                const word = {applied: 'Applied', sending: 'Sending…',
+                              'not set here': 'Not set on this receiver',
+                              'no key on the Slave': 'No key on the Remote Rx'}[se.state] || se.state;
+                rows.push(['Settings', word]);
+            }
+            // What the Remote Rx is running. Shown only once it has
+            // reported one: a dash here would suggest the feature is
+            // broken on a Remote Rx too old to send it.
+            if (vr && vr.remote) {
+                let v = vr.remote;
+                if (vr.remote_branch && vr.remote_branch !== '-') {
+                    v += ' on ' + vr.remote_branch;
+                }
+                if (vr.modified) { v += ' (edited here)'; }
+                // The row says what it runs; the header button is where
+                // you act. Deliberately not both: two Update buttons on
+                // one panel is a question about whether they do the
+                // same thing.
+                if (vr.branch_differs) {
+                    // Named explicitly. "on beta-wip" alone leaves the
+                    // reader to remember what this receiver is on, and
+                    // the whole point of the row is the mismatch.
+                    v += ' — this receiver is on ' + vr.local_branch;
+                } else if (vr.stale) {
+                    v += ' — update available';
+                } else if (vr.behind) {
+                    // Said plainly rather than hidden: the operator can
+                    // see it is not on our commit, and also that there
+                    // is no reason to do anything about it.
+                    v += ' — behind, nothing it runs';
+                }
+                rows.push(['Version', v]);
+            }
             document.getElementById(id + '-status').innerHTML = rows.map(r =>
                 '<div class="d-flex justify-content-between mb-1" style="flex-wrap:wrap; gap: 4px 12px;"><span>' + r[0] + '</span>' +
                 '<span class="status-value">' + r[1] + '</span></div>'
@@ -15544,34 +17422,123 @@ async function loadSlaves() {
     if (!el) return;
     try {
         const s = await api('GET', '/api/status');
-        const remotes = s.remotes || [];
+        const remotes = (s.remotes || []).filter(function (r) { return !r.hidden; });
         if (!remotes.length) {
-            el.innerHTML = '<div class="text-muted small p-3">No Slaves configured</div>';
+            el.innerHTML = '<div class="text-muted small p-3">No Remote Rx configured</div>';
             return;
         }
-        el.innerHTML = remotes.map(function (r) {
+        const L_ = s.lynx || {};
+        const onAir = L_.active_receiver ?? s.active_receiver;
+        const html = remotes.map(function (r) {
             // Three states, same meanings as the panel badges: video
             // arriving, heard from but no video, nothing at all.
             var live = r.video && r.video.live;
-            var badge = !r.online
-                ? '<span class="badge bg-danger" style="font-size:0.65em">OFFLINE</span>'
-                : (live
-                    ? '<span class="badge bg-success" style="font-size:0.65em">VIDEO</span>'
-                    : '<span class="badge bg-warning text-dark" style="font-size:0.65em">NO VIDEO</span>');
-            // Only a Slave that is actually sending video can be chosen —
-            // selecting one that is not would just black the screen.
-            var clickable = r.enabled && r.online && live;
+            var onScreen = onAir === 11 + r.index;
+            var badge = !r.enabled
+                ? '<span class="badge bg-secondary" style="font-size:0.65em">OFF</span>'
+                : (!r.online
+                    ? '<span class="badge bg-danger" style="font-size:0.65em">OFFLINE</span>'
+                    : (live
+                        ? '<span class="badge bg-success" style="font-size:0.65em">VIDEO</span>'
+                        : '<span class="badge bg-warning text-dark" style="font-size:0.65em">NO VIDEO</span>'));
+            // A Watch button, like a preset (21 Nov 2026). Only a Remote Rx
+            // that is actually sending video can be chosen: selecting one
+            // that is not would just black the screen, so the greyed
+            // button says why instead.
+            var why = !r.enabled ? 'Switched off in Config'
+                    : (!r.online ? 'Not heard from' : (live ? '' : 'No video arriving yet'));
+            var btn = onScreen
+                ? '<span class="badge bg-success">&#x25B6; On screen</span>'
+                : (why
+                    ? '<button class="btn btn-sm btn-outline-secondary py-0" disabled title="' + why + '">&#x25B6; Watch</button>'
+                    : '<button class="btn btn-sm btn-outline-success py-0" onclick="playSlave(' + r.index + ')">&#x25B6; Watch</button>');
             var kbps = live ? (r.video.kbps + ' kbps') : '';
-            return '<div class="stream-item p-2 border-bottom border-secondary d-flex justify-content-between align-items-center"'
-                 + (clickable ? ' style="cursor:pointer" onclick="playSlave(' + r.index + ')"'
-                              : ' style="opacity:0.55"')
-                 + '><span class="small text-light">' + (r.name || ('Slave Rx ' + (r.index + 1)))
-                 + (r.callsign ? ' <span class="text-muted">' + r.callsign + '</span>' : '')
+            return '<div class="stream-item p-2 border-bottom border-secondary d-flex justify-content-between align-items-center gap-2">'
+                 + '<span class="small text-light">' + (r.local ? '&#x1F50C; ' : '')
+                 + (r.name || (r.local ? 'USB Minitiouner' : ('Remote Rx ' + (r.index + 1))))
+                 + (r.locator ? ' <span class="text-muted">' + r.locator + '</span>' : '')
+                 + (r.callsign ? '<br><span class="text-muted">' + r.callsign + '</span>' : '')
+                 + (why && !onScreen ? '<br><span class="text-muted" style="font-size:0.8em">' + why + '</span>' : '')
                  + '</span><span class="d-flex align-items-center gap-2">'
-                 + '<span class="text-muted small">' + kbps + '</span>' + badge + '</span></div>';
+                 + '<span class="text-muted small">' + kbps + '</span>' + badge + btn + '</span></div>';
         }).join('');
+        // Redrawn only when something changed, so a click is never lost.
+        if (el.innerHTML !== html) el.innerHTML = html;
     } catch (e) {
-        el.innerHTML = '<div class="text-danger small p-3">Slave list unavailable</div>';
+        el.innerHTML = '<div class="text-danger small p-3">Remote Rx list unavailable</div>';
+    }
+}
+
+// The local twin of a Remote Rx's Watch button, sitting in the
+// panel header where the Remote panels keep their Update button. The
+// badge for the receiver on screen is real state - the server owns
+// it - unlike the Lynx Bar's toggle, which has to stay momentary.
+//
+// Diversity makes Rx 1 and Rx 2 one picture, so both panels show the
+// same pair button and the same On screen badge. Tri-Watch is choosing
+// for itself, so it gets the badge but no button.
+function localWatchHtml(rid, s) {
+    const L_ = s.lynx || {};
+    const onAir = L_.active_receiver ?? s.active_receiver;
+    const pair = !!(s.diversity || {}).enabled;
+    const triWatch = !!(s.tri_watch || {}).enabled;
+    const rf = (L_.mode || '') === 'rf';
+    const onScreen = rf && (pair ? onAir === 1 : onAir === rid);
+    const style = 'style="float:right; margin-right:8px; font-size:0.75em;"';
+    if (onScreen) {
+        return '<span class="badge bg-success" ' + style + '>&#x25B6; On screen</span>';
+    }
+    if (triWatch) return '';
+    const bLocked = !!((s.diversity || {}).tuner_b || {}).locked;
+    // In diversity there is no Watch: leave diversity first (Justin,
+    // 1 Dec 2026). The greyed button carries the note on hover.
+    const divTuned = pair || !!(s.diversity || {}).tuned;
+    const why = divTuned ? 'In diversity mode - leave diversity first (tune a single receiver) to watch one tuner'
+              : !rf ? 'Not in RF mode - tune or choose a preset to return to a receiver'
+              : (rid === 2 && !bLocked ? 'Rx 2 is not tuned to anything' : '');
+    const label = '&#x25B6; Watch';
+    // The note goes on a wrapper: Bootstrap gives a disabled button
+    // pointer-events: none, so a title on the button itself never shows.
+    return why
+        ? '<span title="' + why + '" style="float:right; margin-right:8px; cursor:help;">'
+          + '<button class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75em;"'
+          + ' disabled>' + label + '</button></span>'
+        : '<button class="btn btn-sm btn-outline-success py-0 px-2" ' + style
+          // stopPropagation: a click on the button must not also open
+          // or shut the panel it sits on.
+          + ' onclick="event.stopPropagation(); watchLocal(' + rid + ')">'
+          + label + '</button>';
+}
+
+// The same button for a Remote Rx panel. Same rules as the Remote
+// Receivers list it mirrors: only a unit actually sending video can be
+// chosen, since choosing one that is not would just black the screen,
+// so the greyed button says why instead.
+function remoteWatchHtml(rem, s) {
+    const L_ = s.lynx || {};
+    const onAir = L_.active_receiver ?? s.active_receiver;
+    const style = 'style="float:right; margin-right:8px; font-size:0.75em;"';
+    if ((L_.mode || '') === 'rf' && onAir === 11 + rem.index) {
+        return '<span class="badge bg-success" ' + style + '>&#x25B6; On screen</span>';
+    }
+    const live = rem.video && rem.video.live;
+    const why = !rem.enabled ? 'Switched off in Config'
+              : (!rem.online ? 'Not heard from'
+                 : (live ? '' : 'No video arriving yet'));
+    return why
+        ? '<span title="' + why + '" style="float:right; margin-right:8px; cursor:help;">'
+          + '<button class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75em;"'
+          + ' disabled>&#x25B6; Watch</button></span>'
+        : '<button class="btn btn-sm btn-outline-success py-0 px-2" ' + style
+          + ' onclick="event.stopPropagation(); playSlave(' + rem.index + ')">'
+          + '&#x25B6; Watch</button>';
+}
+
+async function watchLocal(rid) {
+    try {
+        await api('POST', '/api/receiver/' + rid + '/watch');
+    } catch (e) {
+        alert('Could not put that receiver on screen: ' + e);
     }
 }
 
@@ -15579,8 +17546,26 @@ async function playSlave(index) {
     try {
         await api('POST', '/api/remote/' + index + '/select');
     } catch (e) {
-        alert('Could not select that Slave: ' + e);
+        alert('Could not select that Remote Rx: ' + e);
     }
+    setTimeout(loadSlaves, 1500);
+}
+
+async function updateSlave(index) {
+    if (!confirm('Update this Remote Rx to the version this receiver is running? ' +
+                 'It fetches, checks the new code compiles and starts, then restarts. ' +
+                 'If the new version will not run it puts the old one back by itself. ' +
+                 'It is off the air for a few seconds.')) {
+        return;
+    }
+    try {
+        const r = await api('POST', '/api/remote/' + index + '/update');
+        alert('Update queued for ' + r.ref + '. Watch the Version row: it changes ' +
+              'when the Remote Rx comes back on the new code.');
+    } catch (e) {
+        alert('Could not ask that Remote Rx to update: ' + e);
+    }
+    setTimeout(loadSlaves, 2000);
 }
 
 async function refreshLiveStreams() {
@@ -16072,6 +18057,73 @@ async function stopApp() {
 // The network output card called showToast() from the start, but it
 // was never defined, so its messages were lost to the console. Now
 // shared by that card and the Screen output card.
+// -- Lynx Bar button --------------------------------------
+// The press goes to the receiver, which leaves it for the overlay to
+// collect on its next status poll - so there is a fraction of a
+// second between the click and the bar moving. The button is held
+// disabled across that gap: without it, an impatient second click
+// sends a second toggle and puts the bar straight back down.
+const overlayBusy = {};
+async function overlayToggle(btnId, url, label) {
+    if (overlayBusy[btnId]) return;
+    overlayBusy[btnId] = true;
+    const btn = document.getElementById(btnId);
+    if (btn) btn.classList.add('disabled');
+    const free = () => {
+        overlayBusy[btnId] = false;
+        if (btn) btn.classList.remove('disabled');
+    };
+    try {
+        const r = await fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({action: 'toggle'})
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        showToast(label + ' toggled on the screen');
+        // Long enough for the slide or fade to finish, so the button is
+        // not offering to reverse something still in motion.
+        setTimeout(free, 700);
+    } catch (e) {
+        showToast('Could not reach the receiver: ' + e.message, true);
+        free();     // nothing is moving, so no reason to make them wait
+    }
+}
+// The two timeouts, read back from the receiver on every poll so a
+// change made from another browser shows here too - but never while
+// somebody has one of them open, which would snatch it from under them.
+function syncHolds(s) {
+    const L_ = s.lynx || {};
+    for (const [id, v] of [['lb-hold', L_.lynx_bar_secs ?? 15],
+                           ['osd-hold', L_.osd_secs ?? 0]]) {
+        const el = document.getElementById(id);
+        if (el && document.activeElement !== el && el.value !== String(v)) {
+            el.value = String(v);
+        }
+    }
+}
+
+async function saveHolds() {
+    try {
+        const body = {
+            lynx_bar: { hold_secs: parseInt(document.getElementById('lb-hold').value, 10) },
+            osd: { hold_secs: parseInt(document.getElementById('osd-hold').value, 10) },
+        };
+        const r = await fetch('/api/config', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body)
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        // No restart: the overlay reads both on its next status poll.
+        showToast('Saved - takes effect straight away');
+    } catch (e) {
+        showToast('Could not save: ' + e.message, true);
+    }
+}
+
+function onLynxBarClick() { return overlayToggle('lynxbar-btn', '/api/lynx-bar', 'Lynx Bar'); }
+function onOsdClick() { return overlayToggle('osd-btn', '/api/osd', 'On-screen display'); }
+
 function showToast(text, isError) {
     let box = document.getElementById('lynx-toast');
     if (!box) {
@@ -16573,25 +18625,7 @@ if __name__ == "__main__":
     # but disabled Slave still has a state record, so it appears in the
     # UI as switched off rather than vanishing.
     init_remote_states()
-    for _i, _st in enumerate(remote_states):
-        if not _st["enabled"]:
-            continue
-        threading.Thread(target=remote_source_monitor, args=(_i,),
-                         daemon=True).start()
-        # Per Slave, like the line above. This had been dropped into
-        # the HDHomeRun block below instead, where _i does not exist -
-        # so any receiver that actually found an HDHomeRun died at
-        # startup with "NameError: name '_i' is not defined", while one
-        # without found nothing, never entered that block, and ran
-        # perfectly. It is a Slave's quality feed and has nothing to do
-        # with DVB-T2 at all.
-        #
-        # Separate thread from remote_source_monitor rather than
-        # parsing both formats in one: the two ports update at
-        # different rates and a stall on either must not hold up the
-        # other.
-        threading.Thread(target=remote_quality_monitor, args=(_i,),
-                         daemon=True).start()
+    remote_start_enabled()
     # One sweep rather than a background discovery thread: an HDHomeRun
     # is installed once, not plugged in and out, and a receiver with
     # none should run no thread and send no broadcast - absent hardware
@@ -16606,11 +18640,7 @@ if __name__ == "__main__":
     # fatal — status, panels and every local source carry on exactly
     # as before; only Slave video would be unavailable, and the reason
     # is on the console and in /api/status rather than silent.
-    if remote_any_enabled():
-        if slave_relay.start():
-            print(f"[relay] Slave video ingress listening on {REMOTE_VIDEO_INGRESS_PORT}")
-        else:
-            print(f"[relay] NOT listening: {slave_relay.bind_error}")
+    remote_start_video()
     # Always started: BATC reachability is not conditional on anything
     # being configured, and it is what tells "nothing playing" apart
     # from "no internet" on the Stream panel.
@@ -16699,7 +18729,11 @@ if __name__ == "__main__":
         # read the tuner state directly, so they worked perfectly and
         # hid the problem: a receiver could sit showing a picture from
         # Rx2 while logging nothing at all.
-        get_diversity_enabled=lambda: diversity_enabled)
+        get_diversity_enabled=lambda: diversity_enabled,
+        # The Remote Rx on screen, USB Minitiouner included, so it
+        # switches Companion, keys GPIO Tx and logs QRZ/Slack like a
+        # local tuner (2 Dec 2026).
+        get_displayed_remote=_displayed_remote_state)
     notification_manager.start()
     print("Picotuner monitor started.")
 

@@ -60,6 +60,33 @@ local NUDGE_ENABLED = false         -- Disabled - confirmed live under marginal-
 local NUDGE_THRESHOLD = 0.5         -- seconds of estimated drift before nudging (unused
                                       -- while NUDGE_ENABLED is false) - avoids reacting to
                                       -- ordinary measurement noise
+-- NOT watching the demuxer's own cache. Tried on 23 Nov 2026 and
+-- reverted the same evening, because it made things considerably worse.
+--
+-- The reasoning was sound as far as it went. --demuxer-max-bytes caps
+-- the cache in BYTES, so how many SECONDS that is depends entirely on
+-- the stream: 512KiB is about 2.7s of a 1.5 Mb/s Minitiouner feed and
+-- about 28s of a 0.15 Mb/s narrowband DVB-T2 Remote Rx. Once it has
+-- filled, input and playback both run at real time and it never
+-- drains, so playback sits permanently that far behind live, and the
+-- drift measurement here cannot see it: playback IS advancing at real
+-- time, so no shortfall accumulates.
+--
+-- What was wrong was the remedy. Dropping buffers does not stop a deep
+-- cache, it empties one that promptly refills, so with the cache
+-- permanently past any threshold worth setting it fired on EVERY check
+-- - measured at one drop-buffers every 4 seconds. Each drop stops
+-- playback advancing, which this script's own hard-freeze detector
+-- then reads as a freeze and asks lynx_app.py for a full mpv restart.
+-- 20 of 24 restarts in one session came from that loop, and every one
+-- of them blanked a picture that was playing perfectly.
+--
+-- The latency is real and still unsolved, but it is a property of a
+-- byte-capped cache at a low bitrate and the fix belongs where the cap
+-- is set, not in a periodic correction that can only react after the
+-- fact. A picture 26s late is worth considerably more than a picture
+-- that blanks every 39 seconds.
+
 local DROP_BUFFERS_THRESHOLD = 1.5  -- seconds of estimated drift before an immediate,
                                       -- visible resync. Lowered from 3.0 now that nudging
                                       -- is disabled and can no longer catch drift early -
@@ -119,9 +146,18 @@ local last_action_at = 0.0  -- updated whenever speed actually changes or drop-b
 -- is a hard freeze rather than gradual drift.
 local HARD_FREEZE_ADVANCE_THRESHOLD = 0.2     -- playback must advance at least this much per
                                                 -- real second to not count as "frozen"
-local HARD_FREEZE_CONSECUTIVE_CHECKS = 2       -- this many consecutive near-zero-advance checks
-                                                 -- (~2s of genuinely zero progress) confirms a
-                                                 -- hard freeze, distinct from gradual drift
+local HARD_FREEZE_CONSECUTIVE_CHECKS = 5       -- this many consecutive near-zero-advance checks
+                                                 -- (~5s of genuinely zero progress) confirms a
+                                                 -- hard freeze, distinct from gradual drift.
+                                                 -- Was 2: a source that restarts its stream
+                                                 -- (clip change, HDMI mode change) sends
+                                                 -- nothing for 1-2.5 s, which then read as a
+                                                 -- freeze and cost a full mpv restart, where a
+                                                 -- set-top box just waits. Seen in Rob VK3IE's
+                                                 -- PCR logs, gaps of up to 2.2 s (14 Nov 2026).
+local SOURCE_JUMP_SECS = 1.0                   -- playback-time moving backwards, or this much
+                                                 -- further than real time, is the source
+                                                 -- restarting with new timestamps, not drift
 local HARD_FREEZE_STARTUP_GRACE_SECS = 12.0    -- no hard-freeze evaluation at all for this long
                                                  -- after a fresh start-file - covers mpv's own
                                                  -- normal initial buffering/seek-to-live-edge,
@@ -209,6 +245,21 @@ local function check_drift()
         local real_delta = now - last_real_time
         local playback_delta = playback - last_playback_time
 
+        -- The source restarted its stream (new PCR, timestamps jump).
+        -- Start measuring again from here: a jump is neither drift nor a
+        -- freeze, and counting it as either turned one short source
+        -- glitch into a drop-buffers or a full restart on top (14 Nov 2026).
+        if playback_delta < -SOURCE_JUMP_SECS or playback_delta > real_delta + SOURCE_JUMP_SECS then
+            mp.msg.info(string.format(
+                "lynx_drift_correction: playback-time jumped %+.2fs in %.2fs - source " ..
+                "restarted its stream, re-basing", playback_delta, real_delta))
+            last_real_time = now
+            last_playback_time = playback
+            hard_freeze_streak = 0
+            write_status()
+            return
+        end
+
         -- Hard freeze check first, and separately from the drift
         -- accumulator below - a genuine freeze (essentially zero
         -- playback progress despite real time passing) is a
@@ -241,7 +292,13 @@ local function check_drift()
         -- means we fell further behind live by exactly that shortfall -
         -- true regardless of whether the cause is inside mpv or
         -- somewhere upstream of it.
-        estimated_drift = estimated_drift + (real_delta - playback_delta)
+        -- A stall (nothing arriving) is not falling behind live: no backlog
+        -- builds while the source sends nothing. Only count a shortfall
+        -- while playback is actually moving; a stall that never ends is the
+        -- hard-freeze check's job above.
+        if playback_delta >= HARD_FREEZE_ADVANCE_THRESHOLD then
+            estimated_drift = estimated_drift + (real_delta - playback_delta)
+        end
         if estimated_drift < 0 then
             estimated_drift = 0  -- never meaningfully "ahead" of live - clamp for sanity
         end

@@ -130,6 +130,20 @@ sudo apt update && sudo apt full-upgrade -y
 # found out. Listed here rather than made optional: the package is
 # 56 KB, and a receiver that silently cannot use hardware it has
 # is worse than one carrying a tool it does not need.
+# srt-tools supplies srt-live-transmit, which lynx_relay.py runs to
+# receive a Remote Rx. Missing it, the Remote Rx panel sits at
+# "waiting on port 10947" for ever and only a small note in the
+# panel says why. It went unnoticed because the machine that
+# developed the Remote Rx had the package installed by hand; the
+# first clean install to receive one found it immediately.
+# yt-dlp is what lets mpv play a web-page stream address such as a
+# Twitch channel: mpv hands the page to yt-dlp, which finds the real
+# stream inside it. Debian's mpv only RECOMMENDS yt-dlp. Raspberry Pi
+# OS installs recommended packages, so a Pi always had it and played
+# Twitch; Armbian is set up not to, so a Rock got mpv without it, and
+# every Twitch address failed with "mpv never confirmed rendering".
+# Found by VK3IE, whose Pi 5 played Twitch and whose Rock 5C did not.
+# Named here so both platforms get it, rather than one by accident.
 echo "--- Installing system dependencies ---"
 sudo apt install -y \
   mpv \
@@ -151,7 +165,9 @@ sudo apt install -y \
   pipewire-pulse \
   wlr-randr \
   git \
-  hdhomerun-config
+  hdhomerun-config \
+  srt-tools \
+  yt-dlp
 
 # --- Python dependencies -------------------------------------
 # NOTE: the install guide's own copy of this line is missing
@@ -641,6 +657,10 @@ if [ "$1" = "--deps-only" ] || [ "$1" = "--kiosk" ]; then
     LYNX_DIR=~/lynx bash ~/lynx/install/build_wf_recorder.sh
     python3 ~/lynx/install/lynx_labwc_srt_keys.py || true
   fi
+  # SNMP monitoring (lynxRx in mibs/LYNX-MIB.txt), safe to repeat.
+  if [ -f ~/lynx/install/setup_snmp.sh ]; then
+    bash ~/lynx/install/setup_snmp.sh || echo "SNMP set-up failed; the receiver itself is unaffected."
+  fi
   echo "--- Dependencies confirmed ($1) ---"
   exit 0
 fi
@@ -834,6 +854,12 @@ fi
 if [ "$LYNX_ROCK" != "1" ] && [ -f ~/lynx/install/build_wf_recorder.sh ]; then
   LYNX_DIR=~/lynx bash ~/lynx/install/build_wf_recorder.sh
   python3 ~/lynx/install/lynx_labwc_srt_keys.py || true
+fi
+
+# --- SNMP monitoring (lynxRx) ------------------------------------
+# Read-only, community "lynx", for Home Assistant and Lynx-Tx's MIC page.
+if [ -f ~/lynx/install/setup_snmp.sh ]; then
+  bash ~/lynx/install/setup_snmp.sh || echo "SNMP set-up failed; the receiver itself is unaffected."
 fi
 
 # A ROCK: its own platform set-up now, after everything above, because

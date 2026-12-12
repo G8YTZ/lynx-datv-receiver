@@ -712,7 +712,8 @@ class NotificationManager:
 
     def __init__(self, picotuner_state, picotuner_state_b, get_config, record_event=None,
                  get_on_air_from_if=None, get_tri_watch_displayed_rcv=None, get_tri_watch_enabled=None,
-                 get_stream_active=None, get_diversity_enabled=None):
+                 get_stream_active=None, get_diversity_enabled=None,
+                 get_displayed_remote=None):
         self.picotuner_state = picotuner_state
         self.picotuner_state_b = picotuner_state_b
         self.get_config = get_config
@@ -774,6 +775,14 @@ class NotificationManager:
         # standalone, and diversity/normal-mode behaviour (which never
         # reaches the tri_watch-specific branches at all) is unaffected.
         self.get_tri_watch_enabled = get_tri_watch_enabled or (lambda: False)
+        # The state of the Remote Rx on screen (a USB Minitiouner on this
+        # box counts as one), or None when the picture is not from one.
+        # Missing until 2 Dec 2026: only the two Picotuner tuners were
+        # ever looked at, so a Remote Rx on screen never switched the
+        # vision mixer, keyed the Tx pin, or logged to QRZ or Slack.
+        # Only the one ON SCREEN counts: it is the picture being sent.
+        # Optional, so an older caller behaves exactly as before.
+        self.get_displayed_remote = get_displayed_remote or (lambda: None)
 
         self._stop_event = threading.Event()
         self._thread = None
@@ -904,7 +913,9 @@ class NotificationManager:
         # rcv matters: the caller has already chosen which receiver this
         # contact came from, and the two can be on different converters
         # under tri_watch. The old callback only ever read tuner A's.
-        on_air = self.get_on_air_from_if(rcv, freq_mhz_raw)
+        # rcv None: a Remote Rx, which reports its real frequency and
+        # has no converter configured at this end.
+        on_air = None if rcv is None else self.get_on_air_from_if(rcv, freq_mhz_raw)
         freq_mhz = freq_mhz_raw if on_air is None else on_air
 
         return {
@@ -923,6 +934,13 @@ class NotificationManager:
             "modcod": src.get("modcod", "") or "",
             "symbol_rate": src.get("symbol_rate", "") or "",
         }
+
+    def _displayed_remote(self):
+        try:
+            return self.get_displayed_remote()
+        except Exception as e:
+            print(f"[notifications] displayed-remote check failed: {e}")
+            return None
 
     def _source_data_for_rcv(self, rcv):
         """Like _current_source_data(), but for an EXPLICIT receiver (1
@@ -951,6 +969,12 @@ class NotificationManager:
                 return float(v)
             except (TypeError, ValueError):
                 return None
+
+        # A Remote Rx on screen is the contact, whatever the local tuners
+        # are doing in the background.
+        remote = self._displayed_remote()
+        if remote is not None:
+            return self._source_data_from(remote, to_float, None)
 
         a = self.picotuner_state
         b = self.picotuner_state_b
@@ -1036,6 +1060,9 @@ class NotificationManager:
         # _on_confirmed_lock/_on_confirmed_unlock below, unchanged.
         raw_locked = self.picotuner_state.get("locked", False) or \
                      (b_locked_relevant and self.picotuner_state_b.get("locked", False))
+        remote = self._displayed_remote()
+        if remote is not None and remote.get("locked", False):
+            raw_locked = True
 
         # "Is there a picture to transmit" - which is NOT the same
         # question as "is RF locked", and conflating the two was a real,
