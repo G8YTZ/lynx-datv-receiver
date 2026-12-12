@@ -9579,6 +9579,9 @@ def snmp_values():
         fps = vin.get("fps") or 0
         video = f"{vin['height']}{'i' if vin.get('interlaced') else 'p'}{round(fps) if fps else ''}"
         video += f" {vin.get('codec') or ''}".rstrip()
+    if not video and locked and sig.get("codec"):
+        # Not decoding it here: the tuner's own report of what is coming in.
+        video = str(sig.get("codec")).upper().replace("HEVC", "H265").replace("AVC", "H264")
     audio = ""
     if current_mode == "stream":
         audio = (get_live_stream_info().get("audio_codec") or "").upper()
@@ -9592,7 +9595,10 @@ def snmp_values():
         r.get("enabled") for r in remote_states)
     if current_mode == "rf" and not picotuner_state["online"] and remote is None and has_pt:
         state = 4
-    elif on:
+    elif on or locked:
+        # Locked counts as receiving even when the picture is not on this
+        # receiver's screen (a USB Minitiouner nobody has selected, a box
+        # sending its stream on): the station is there (G8YTZ, 12 Dec 2026).
         state = 1
     elif current_mode in ("rf", "stream", "dvbt"):
         state = 2
