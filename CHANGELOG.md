@@ -2,6 +2,11 @@
 
 All notable changes to Lynx are documented here, in reverse chronological order. Kept as short, scannable headlines - see the git history for full detail on any entry.
 
+## 2026-12-12
+
+**New**
+- **SNMP monitoring.** The receiver now answers SNMP (read-only, community `lynx`), as Lynx-Tx, Lynx Deck and Lynx-Edge do: the `lynxRx` branch of the shared `mibs/LYNX-MIB.txt`. What is on screen (Rx 1, Rx 2, a Remote Rx or a stream), the station with its QRZ name and square, frequency, symbol rate, MER, margin, level, MODCOD, picture and sound, the board's temperature, fan, load, free space and version, and a table of Remote Rx with the one to alarm on (`lynxRxRemotesDown`). Lynx-Tx's MIC page (643) shows it as a subpage when the receiver's address is added there. Installed by `install/setup_snmp.sh`, which Update Now runs too. Try: `snmpwalk -v2c -c lynx <receiver> .1.3.6.1.4.1.8072.9999.1.2`
+
 ## 2026-12-04
 
 **New**

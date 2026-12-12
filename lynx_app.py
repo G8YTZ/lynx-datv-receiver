@@ -9504,6 +9504,121 @@ def get_status():
     
     return status
 
+def _num(v, scale=1.0):
+    """A tuner field ("9.2", "1304.072", "-61.5 dBm", "") as a number, or 0."""
+    try:
+        return float(str(v).split()[0]) * scale
+    except (ValueError, IndexError, TypeError):
+        return 0.0
+
+
+def snmp_values():
+    """The lynxRx branch of LYNX-MIB (mibs/LYNX-MIB.txt), flat, for the
+    SNMP agent (tools/lynx-rx-snmp-agent.py) and the MIC page.
+
+    Built from the same state the receiver page shows: whichever receiver
+    is on screen (Rx 1, Rx 2 or a Remote Rx) supplies the station and
+    signal; a stream supplies its own name. (G8YTZ, 12 Dec 2026.)"""
+    active = active_receiver_id()
+    on = _in_use_status().get("active", False)
+    st, source = None, ""
+    name = loc = ""
+    remote = None
+    if current_mode == "rf":
+        if active is not None and active >= 11:
+            i = active - 11
+            if 0 <= i < len(remote_states):
+                remote = remote_states[i]
+                st, source = remote, remote_display_name(i)
+        elif active == 2:
+            st, source = picotuner_state_b, "Rx 2"
+        else:
+            st, source = picotuner_state, "Rx 1"
+    elif current_mode == "stream":
+        source = current_stream_name or ""
+    callsign = (st or {}).get("callsign", "") if st and st.get("locked") else ""
+    if callsign:
+        name, loc = qrz_first_name(callsign) or "", qrz_grid(callsign) or ""
+    if remote is not None:
+        freq_mhz = _num(remote.get("frequency"))
+    elif st is not None:
+        freq_mhz = (_num(on_air_frequency(2 if st is picotuner_state_b else 1))
+                    or _num(st.get("frequency")))
+    else:
+        freq_mhz = 0.0
+    vin = video_in_info or {}
+    video = ""
+    if vin.get("height"):
+        fps = vin.get("fps") or 0
+        video = f"{vin['height']}{'i' if vin.get('interlaced') else 'p'}{round(fps) if fps else ''}"
+        video += f" {vin.get('codec') or ''}".rstrip()
+    audio = ""
+    if current_mode == "stream":
+        audio = (get_live_stream_info().get("audio_codec") or "").upper()
+    elif st is not None:
+        audio = str(st.get("audio_codec") or "").upper()
+    if current_mode == "rf" and not picotuner_state["online"] and remote is None:
+        state = 4
+    elif on:
+        state = 1
+    elif current_mode in ("rf", "stream", "dvbt"):
+        state = 2
+    else:
+        state = 3
+    brd = board_info or {}
+    try:
+        load = round(os.getloadavg()[0] * 100 / (os.cpu_count() or 1))
+    except OSError:
+        load = 0
+    try:
+        import shutil as _sh
+        free_mb = _sh.disk_usage("/").free // (1 << 20)
+    except OSError:
+        free_mb = 0
+    commit, branch = lynx_local_version()
+    enabled = [i for i, r in enumerate(remote_states)
+               if r.get("enabled") and not remote_is_hidden(i)]
+    rows = []
+    for n, i in enumerate(enabled, 1):
+        r = remote_states[i]
+        up = remote_online(i)
+        rows.append({"index": n, "name": remote_display_name(i),
+                     "state": 1 if up and r.get("locked") else 2 if up else 3,
+                     "callsign": r.get("callsign", "") if r.get("locked") else "",
+                     "frequency_khz": int(_num(r.get("frequency"), 1000)),
+                     "locator": r.get("locator", "") or ""})
+    return {
+        "state": state, "mode": current_mode or "idle", "source": source,
+        "callsign": callsign, "operator": name, "locator": loc,
+        "frequency_khz": int(round(freq_mhz * 1000)),
+        "symbol_rate": int(_num((st or {}).get("symbol_rate"))),
+        "mer_centi": int(round(_num((st or {}).get("mer"), 100))),
+        "margin_centi": int(round(_num((st or {}).get("margin"), 100))),
+        "level_deci": int(round(_num((st or {}).get("dbm"), 10))),
+        "modcod": str((st or {}).get("modcod") or ""),
+        "video": video, "audio": audio,
+        "tuner_online": bool(picotuner_state["online"]),
+        "diversity": bool(diversity_enabled), "tri_watch": bool(tri_watch_enabled),
+        "player_restarts": int(diagnostics["mpv_restarts_total"]),
+        "cpu_temp_deci": int(round((brd.get("temp_c") or 0) * 10)),
+        "fan_pct": int(brd.get("fan_pct") or 0),
+        "uptime_s": int(time.time() - diagnostics["started_at"]),
+        "cpu_load_pct": load, "disk_free_mb": int(free_mb),
+        "version": f"{branch} {commit}",
+        "batc_online": bool(batc_health["online"]),
+        "remotes": len(rows), "remotes_down": sum(1 for r in rows if r["state"] == 3),
+        "remote_rows": rows,
+    }
+
+
+@app.get("/api/snmp", tags=["Status"],
+         summary="The receiver's SNMP values (LYNX-MIB lynxRx), flat",
+         description="What tools/lynx-rx-snmp-agent.py serves over SNMP. "
+                     "Read by the agent every few seconds, never by snmpd itself.")
+def get_snmp():
+    return snmp_values()
+
+
 @app.get("/api/diagnostics", tags=["Status"],
          summary="Get mpv restart/stop diagnostics",
          description="Per-reason counters and a rolling log of recent mpv "

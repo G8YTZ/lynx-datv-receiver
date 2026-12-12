@@ -657,6 +657,10 @@ if [ "$1" = "--deps-only" ] || [ "$1" = "--kiosk" ]; then
     LYNX_DIR=~/lynx bash ~/lynx/install/build_wf_recorder.sh
     python3 ~/lynx/install/lynx_labwc_srt_keys.py || true
   fi
+  # SNMP monitoring (lynxRx in mibs/LYNX-MIB.txt), safe to repeat.
+  if [ -f ~/lynx/install/setup_snmp.sh ]; then
+    bash ~/lynx/install/setup_snmp.sh || echo "SNMP set-up failed; the receiver itself is unaffected."
+  fi
   echo "--- Dependencies confirmed ($1) ---"
   exit 0
 fi
@@ -850,6 +854,12 @@ fi
 if [ "$LYNX_ROCK" != "1" ] && [ -f ~/lynx/install/build_wf_recorder.sh ]; then
   LYNX_DIR=~/lynx bash ~/lynx/install/build_wf_recorder.sh
   python3 ~/lynx/install/lynx_labwc_srt_keys.py || true
+fi
+
+# --- SNMP monitoring (lynxRx) ------------------------------------
+# Read-only, community "lynx", for Home Assistant and Lynx-Tx's MIC page.
+if [ -f ~/lynx/install/setup_snmp.sh ]; then
+  bash ~/lynx/install/setup_snmp.sh || echo "SNMP set-up failed; the receiver itself is unaffected."
 fi
 
 # A ROCK: its own platform set-up now, after everything above, because
