@@ -9536,7 +9536,9 @@ def snmp_values():
             st, source = picotuner_state, "Rx 1"
     elif current_mode == "stream":
         source = current_stream_name or ""
-    callsign = (st or {}).get("callsign", "") if st and st.get("locked") else ""
+    locked = bool(st and st.get("locked"))
+    callsign = st.get("callsign", "") if locked else ""
+    sig = st if locked else {}          # no leftover figures from an unlocked tuner
     if callsign:
         name, loc = qrz_first_name(callsign) or "", qrz_grid(callsign) or ""
     if remote is not None:
@@ -9555,9 +9557,15 @@ def snmp_values():
     audio = ""
     if current_mode == "stream":
         audio = (get_live_stream_info().get("audio_codec") or "").upper()
-    elif st is not None:
+    elif locked:
         audio = str(st.get("audio_codec") or "").upper()
-    if current_mode == "rf" and not picotuner_state["online"] and remote is None:
+    # A Picotuner fault only where there is a Picotuner: one that has
+    # answered since Lynx started, or none of anything else to receive with.
+    # GB3OO's 5C has only a USB Minitiouner (a local Remote Rx), and read
+    # "tuner offline" all the time (G8YTZ, 12 Dec 2026).
+    has_pt = bool(picotuner_state.get("last_seen")) or not any(
+        r.get("enabled") for r in remote_states)
+    if current_mode == "rf" and not picotuner_state["online"] and remote is None and has_pt:
         state = 4
     elif on:
         state = 1
@@ -9591,11 +9599,11 @@ def snmp_values():
         "state": state, "mode": current_mode or "idle", "source": source,
         "callsign": callsign, "operator": name, "locator": loc,
         "frequency_khz": int(round(freq_mhz * 1000)),
-        "symbol_rate": int(_num((st or {}).get("symbol_rate"))),
-        "mer_centi": int(round(_num((st or {}).get("mer"), 100))),
-        "margin_centi": int(round(_num((st or {}).get("margin"), 100))),
-        "level_deci": int(round(_num((st or {}).get("dbm"), 10))),
-        "modcod": str((st or {}).get("modcod") or ""),
+        "symbol_rate": int(_num(sig.get("symbol_rate"))),
+        "mer_centi": int(round(_num(sig.get("mer"), 100))),
+        "margin_centi": int(round(_num(sig.get("margin"), 100))),
+        "level_deci": int(round(_num(sig.get("dbm"), 10))),
+        "modcod": str(sig.get("modcod") or ""),
         "video": video, "audio": audio,
         "tuner_online": bool(picotuner_state["online"]),
         "diversity": bool(diversity_enabled), "tri_watch": bool(tri_watch_enabled),
