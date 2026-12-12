@@ -9624,9 +9624,12 @@ def snmp_values():
     return {
         "state": state, "mode": current_mode or "idle", "source": source,
         "callsign": callsign, "operator": name, "locator": loc,
-        "tuned_khz": tuned_khz, "tuned_sr": tuned_sr,
-        "frequency_khz": int(round(freq_mhz * 1000)) if locked else 0,
-        "symbol_rate": int(_num(sig.get("symbol_rate"))),
+        # One frequency and one symbol rate (G8YTZ, 12 Dec 2026): where it is
+        # tuned or scanning while it searches, the station's once locked.
+        "frequency_khz": (int(round(freq_mhz * 1000)) if locked and freq_mhz
+                          else int(round(freq_mhz * 1000)) or tuned_khz),
+        "symbol_rate": (int(_num(sig.get("symbol_rate"))) if locked else 0)
+                       or int(_num((st or {}).get("symbol_rate"))) or tuned_sr,
         "mer_centi": int(round(_num(sig.get("mer"), 100))),
         "margin_centi": int(round(_num(sig.get("margin"), 100))),
         "level_deci": int(round(_num(sig.get("dbm"), 10))),
@@ -9651,7 +9654,52 @@ def snmp_values():
          description="What tools/lynx-rx-snmp-agent.py serves over SNMP. "
                      "Read by the agent every few seconds, never by snmpd itself.")
 def get_snmp():
-    return snmp_values()
+    v = snmp_values()
+    v["oids"] = snmp_oids(v)
+    return v
+
+
+# The lynxRx branch of mibs/LYNX-MIB.txt: object number -> (key in
+# snmp_values(), SNMP type). Kept here rather than in the agent, so a new
+# object needs only an update, never sudo to reinstall the agent (which
+# just serves "oids" as it finds them).
+SNMP_BASE = ".1.3.6.1.4.1.8072.9999.1.2"
+SNMP_SCALARS = {
+    1: ("state", "integer"), 2: ("mode", "string"), 3: ("source", "string"),
+    4: ("callsign", "string"), 5: ("operator", "string"), 6: ("locator", "string"),
+    7: ("frequency_khz", "gauge"), 8: ("symbol_rate", "gauge"), 9: ("mer_centi", "integer"),
+    10: ("margin_centi", "integer"), 11: ("level_deci", "integer"), 12: ("modcod", "string"),
+    13: ("video", "string"), 14: ("audio", "string"), 15: ("tuner_online", "truth"),
+    16: ("diversity", "truth"), 17: ("tri_watch", "truth"), 18: ("player_restarts", "counter"),
+    19: ("cpu_temp_deci", "integer"), 20: ("fan_pct", "gauge"), 21: ("uptime_s", "gauge"),
+    22: ("cpu_load_pct", "gauge"), 23: ("disk_free_mb", "gauge"), 24: ("version", "string"),
+    25: ("batc_online", "truth"), 26: ("remotes", "gauge"), 27: ("remotes_down", "gauge"),
+}
+SNMP_REMOTE_COLUMNS = {1: ("index", "integer"), 2: ("name", "string"), 3: ("state", "integer"),
+                       4: ("callsign", "string"), 5: ("frequency_khz", "gauge"),
+                       6: ("locator", "string"), 7: ("sr", "gauge")}
+
+
+def _snmp_typed(typ, v):
+    if typ == "truth":
+        return "integer", 1 if v else 2
+    if typ == "counter":
+        return typ, int(v or 0) % (1 << 32)
+    if typ in ("gauge", "integer"):
+        return typ, max(0, int(v or 0)) if typ == "gauge" else int(v or 0)
+    return "string", str(v if v is not None else "").replace("\n", " ")
+
+
+def snmp_oids(v):
+    """[[oid, type, value]] in OID order, for the agent to serve as is."""
+    out = []
+    for n, (key, typ) in SNMP_SCALARS.items():
+        out.append([f"{SNMP_BASE}.{n}.0", *_snmp_typed(typ, v.get(key))])
+    rows = v.get("remote_rows") or []
+    for col, (key, typ) in SNMP_REMOTE_COLUMNS.items():
+        for row in rows:
+            out.append([f"{SNMP_BASE}.30.1.{col}.{int(row['index'])}", *_snmp_typed(typ, row.get(key))])
+    return out
 
 
 @app.get("/api/diagnostics", tags=["Status"],
