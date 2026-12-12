@@ -9548,6 +9548,17 @@ def snmp_values():
                     or _num(st.get("frequency")))
     else:
         freq_mhz = 0.0
+    # What it is tuned to, searching or not: a Remote Rx's own frequency, or
+    # the receiver's last tune (on-air kHz, as resumed at start-up).
+    tuned_khz = 0
+    if remote is not None:
+        tuned_khz = int(round(_num(remote.get("frequency")) * 1000))
+    elif st is picotuner_state:
+        last = load_last_state() or {}
+        if last.get("mode") == "rf":
+            tuned_khz = int(_num(last.get("freq")))
+    elif st is picotuner_state_b:
+        tuned_khz = int(round(_num(on_air_frequency(2)) * 1000))
     vin = video_in_info or {}
     video = ""
     if vin.get("height"):
@@ -9598,7 +9609,8 @@ def snmp_values():
     return {
         "state": state, "mode": current_mode or "idle", "source": source,
         "callsign": callsign, "operator": name, "locator": loc,
-        "frequency_khz": int(round(freq_mhz * 1000)),
+        "tuned_khz": tuned_khz,
+        "frequency_khz": int(round(freq_mhz * 1000)) if locked else 0,
         "symbol_rate": int(_num(sig.get("symbol_rate"))),
         "mer_centi": int(round(_num(sig.get("mer"), 100))),
         "margin_centi": int(round(_num(sig.get("margin"), 100))),
