@@ -1,0 +1,353 @@
+# Lynx-Rx: Home Assistant example configuration
+# ============================================================================
+# The configuration.yaml sections behind the Lynx-Rx dashboard page
+# (lynx_rx_dashboard.yaml): every object of the lynxRx branch of the Lynx MIB
+# (mibs/LYNX-MIB.txt) over SNMP v2c, community "lynx", read-only.
+#
+# The receiver must be on the version with SNMP (12 Dec 2026 or later) and
+# have run install/setup_snmp.sh once (Update Now does it where sudo needs no
+# password; on Armbian run it by hand). Check from any machine with:
+#     snmpwalk -v2c -c lynx <receiver> .1.3.6.1.4.1.8072.9999.1.2
+#
+# SEARCH FOR  CHANGE-ME : the receiver's address. Names start "GB3OO Lynx-Rx"
+# and Home Assistant makes the entity IDs from them (sensor.gb3oo_lynx_rx_state
+# and so on), which the dashboard uses. For another receiver, search and
+# replace in both files, matching case:
+#     GB3OO -> your name in capitals     gb3oo -> in lower case
+#
+# Merge rather than paste: if configuration.yaml already has "sensor:" or
+# "template:", add these entries under your existing key.
+#
+# After editing: Developer tools, YAML, Check configuration, then Settings,
+# System, Restart (SNMP sensors load only at start).
+# ============================================================================
+
+sensor:
+# ── What is on screen, and the station ─────────────────────────────────────
+  - platform: snmp
+    name: GB3OO Lynx-Rx Status
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..1.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Mode
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..2.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Source
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..3.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Callsign
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..4.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Operator
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..5.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Locator
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..6.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+# ── The signal (while searching: where it is tuned or scanning; once locked: the station's) ──
+  - platform: snmp
+    name: GB3OO Lynx-Rx Frequency
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..7.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "MHz"
+    value_template: "{{ (value | int / 1000) | round(3) }}"
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Symbol Rate
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..8.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "kS/s"
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx MER
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..9.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "dB"
+    value_template: "{{ (value | int / 100) | round(1) }}"
+    state_class: measurement
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Margin
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..10.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "dB"
+    value_template: "{{ (value | int / 100) | round(1) }}"
+    state_class: measurement
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Level
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..11.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "dBm"
+    value_template: "{{ (value | int / 10) | round(1) }}"
+    state_class: measurement
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx MODCOD
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..12.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Video
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..13.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Audio
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..14.0
+    version: 2c
+    community: lynx
+    scan_interval: 10
+
+# ── Modes (TruthValue: 1 yes, 2 no) ─────────────────────────────────────────
+  - platform: snmp
+    name: GB3OO Lynx-Rx Picotuner Online
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..15.0
+    version: 2c
+    community: lynx
+    scan_interval: 60
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Diversity
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..16.0
+    version: 2c
+    community: lynx
+    scan_interval: 60
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Tri-Watch
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..17.0
+    version: 2c
+    community: lynx
+    scan_interval: 60
+
+# ── The board ─────────────────────────────────────────────────────────────────
+  - platform: snmp
+    name: GB3OO Lynx-Rx Player Restarts
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..18.0
+    version: 2c
+    community: lynx
+    state_class: total_increasing
+    scan_interval: 60
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx CPU Temperature
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..19.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "°C"
+    value_template: "{{ (value | int / 10) | round(1) }}"
+    device_class: temperature
+    state_class: measurement
+    scan_interval: 60
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Fan
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..20.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "%"
+    scan_interval: 60
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Uptime
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..21.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "h"
+    value_template: "{{ (value | int / 3600) | round(1) }}"
+    scan_interval: 300
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx CPU Load
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..22.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "%"
+    state_class: measurement
+    scan_interval: 60
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Disk Free
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..23.0
+    version: 2c
+    community: lynx
+    unit_of_measurement: "GB"
+    value_template: "{{ (value | int / 1024) | round(1) }}"
+    scan_interval: 3600
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Version
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..24.0
+    version: 2c
+    community: lynx
+    scan_interval: 3600
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx BATC Reachable
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..25.0
+    version: 2c
+    community: lynx
+    scan_interval: 300
+
+# ── Remote Rx (the table, row 1; copy for rows 2 to 5 changing the last .1) ──
+  - platform: snmp
+    name: GB3OO Lynx-Rx Remotes Down
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..27.0
+    version: 2c
+    community: lynx
+    scan_interval: 30
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Remote 1 Name
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..30.1.2.1
+    version: 2c
+    community: lynx
+    scan_interval: 3600
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Remote 1 Status
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..30.1.3.1
+    version: 2c
+    community: lynx
+    scan_interval: 30
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Remote 1 Callsign
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..30.1.4.1
+    version: 2c
+    community: lynx
+    scan_interval: 30
+
+  - platform: snmp
+    name: GB3OO Lynx-Rx Remote 1 Frequency
+    host: 192.168.40.229        # CHANGE-ME: your receiver's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.2..30.1.5.1
+    version: 2c
+    community: lynx
+    unit_of_measurement: "MHz"
+    value_template: "{{ (value | int / 1000) | round(3) }}"
+    scan_interval: 60
+
+# ── Words for the numbers ───────────────────────────────────────────────────
+template:
+  - sensor:
+      - name: GB3OO Lynx-Rx State
+        unique_id: gb3oo_lynx_rx_state_words
+        state: >
+          {% set s = states('sensor.gb3oo_lynx_rx_status') %}
+          {% if s == '1' %} Receiving
+          {% elif s == '2' %} Searching
+          {% elif s == '3' %} Idle
+          {% elif s == '4' %} Tuner offline
+          {% elif s == '5' %} Not answering
+          {% elif s in ['unavailable', 'unknown'] %} Not answering
+          {% else %} Unknown ({{ s }})
+          {% endif %}
+        icon: >
+          {% set s = states('sensor.gb3oo_lynx_rx_status') %}
+          {% if s == '1' %} mdi:television-classic
+          {% elif s == '2' %} mdi:radar
+          {% elif s == '3' %} mdi:television-off
+          {% else %} mdi:alert
+          {% endif %}
+      - name: GB3OO Lynx-Rx Station
+        unique_id: gb3oo_lynx_rx_station
+        state: >
+          {% set c = states('sensor.gb3oo_lynx_rx_callsign') %}
+          {% set n = states('sensor.gb3oo_lynx_rx_operator') %}
+          {% set l = states('sensor.gb3oo_lynx_rx_locator') %}
+          {% if c in ['', 'unknown', 'unavailable'] %} None
+          {% else %}{{ c }}{% if n not in ['', 'unknown', 'unavailable'] %} {{ n }}{% endif %}{% if l not in ['', 'unknown', 'unavailable'] %}, {{ l }}{% endif %}{% endif %}
+        icon: mdi:account-voice
+      - name: GB3OO Lynx-Rx Remote 1 State
+        unique_id: gb3oo_lynx_rx_remote_1_state_words
+        state: >
+          {% set s = states('sensor.gb3oo_lynx_rx_remote_1_status') %}
+          {% if s == '1' %} Receiving
+          {% elif s == '2' %} Searching
+          {% elif s == '3' %} Not answering
+          {% else %} None
+          {% endif %}
+  - binary_sensor:
+      - name: GB3OO Lynx-Rx Locked
+        unique_id: gb3oo_lynx_rx_locked
+        state: "{{ states('sensor.gb3oo_lynx_rx_status') == '1' }}"
+        icon: mdi:lock
+      - name: GB3OO Lynx-Rx Picotuner
+        unique_id: gb3oo_lynx_rx_picotuner_ok
+        device_class: connectivity
+        state: "{{ states('sensor.gb3oo_lynx_rx_picotuner_online') == '1' }}"
+      - name: GB3OO Lynx-Rx Remote Rx Fault
+        unique_id: gb3oo_lynx_rx_remote_fault
+        device_class: problem
+        state: "{{ states('sensor.gb3oo_lynx_rx_remotes_down') | int(0) > 0 }}"
+      - name: GB3OO Lynx-Rx Fault
+        unique_id: gb3oo_lynx_rx_fault
+        device_class: problem
+        state: "{{ states('sensor.gb3oo_lynx_rx_status') in ['4', '5', 'unavailable'] }}"

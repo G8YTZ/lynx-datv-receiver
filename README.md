@@ -35,6 +35,7 @@ Start Lynx, then set your Picotuner's IP address and your site details from the 
 - [`slave/README.md`](./slave/README.md): the Remote Rx, a Pi Zero 2 W and a Minitiouner or Knucker at another site sending its picture back over SRT: parts, wiring and installation from a blank SD card
 - [`slave/UPDATE-DISCIPLINE.md`](./slave/UPDATE-DISCIPLINE.md): the rules that keep the Update button working on Remote Rx units nobody can reach, and what each one cost to learn
 - [`docs/SRT_OUTPUT.md`](./docs/SRT_OUTPUT.md): the SRT output, the Screen output card, and watching it in VLC
+- [`docs/MONITORING.md`](./docs/MONITORING.md): SNMP monitoring (the Lynx MIB's `lynxRx` branch), Home Assistant sensors and a dashboard page, and the receiver on Lynx-Tx's teletext MIC page
 - [`CHANGELOG.md`](./CHANGELOG.md): what's changed recently, in one place
 - [`docs/ROADMAP.md`](./docs/ROADMAP.md): what's being worked on next
 

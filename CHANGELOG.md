@@ -6,6 +6,8 @@ All notable changes to Lynx are documented here, in reverse chronological order.
 
 **New**
 - **SNMP monitoring.** The receiver now answers SNMP (read-only, community `lynx`), as Lynx-Tx, Lynx Deck and Lynx-Edge do: the `lynxRx` branch of the shared `mibs/LYNX-MIB.txt`. What is on screen (Rx 1, Rx 2, a Remote Rx or a stream), the station with its QRZ name and square, frequency, symbol rate, MER, margin, level, MODCOD, picture and sound, the board's temperature, fan, load, free space and version, and a table of Remote Rx with the one to alarm on (`lynxRxRemotesDown`). Lynx-Tx's MIC page (643) shows it as a subpage when the receiver's address is added there. Installed by `install/setup_snmp.sh`, which Update Now runs too. Try: `snmpwalk -v2c -c lynx <receiver> .1.3.6.1.4.1.8072.9999.1.2`
+- **One frequency and one symbol rate** in SNMP: where the receiver is tuned or scanning while it searches, the station's once locked. A locked station reads Receiving even when its picture is not on this receiver's screen, with the codecs the tuner reports. The list of objects now lives in the receiver, so new ones arrive with an update; after this release `install/setup_snmp.sh` need not be run again.
+- **Monitoring guide** (`docs/MONITORING.md`) with Home Assistant sensors and a whole dashboard page (`docs/home-assistant/`).
 
 ## 2026-12-04
 

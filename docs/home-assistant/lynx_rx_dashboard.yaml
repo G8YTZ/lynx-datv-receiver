@@ -1,0 +1,224 @@
+# Lynx-Rx: Home Assistant example dashboard page
+# ============================================================================
+# One whole view (page): what the receiver has on screen and the station on
+# it, the signal with MER and margin graphs, the Remote Rx, and the board's
+# health. It needs the sensors in lynx_rx_configuration.yaml.
+#
+# To add it: open the dashboard, Edit, three dots, Raw configuration editor,
+# and paste this as one entry under "views:" (indent it to match).
+#
+# The entity IDs all start gb3oo_lynx_rx_: replace gb3oo with your name in
+# lower case, as in the configuration file. Leave out the Remote Rx section
+# if the receiver has none.
+# ============================================================================
+type: sections
+max_columns: 3
+title: GB3OO Lynx-Rx
+icon: mdi:satellite-uplink
+path: lynx-rx
+sections:
+  - type: grid
+    cards:
+      - type: heading
+        heading: Receiver
+        icon: mdi:television-classic
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_state
+        name: Receiver
+        color: green
+        grid_options:
+          columns: 6
+        visibility:
+          - condition: state
+            entity: sensor.gb3oo_lynx_rx_state
+            state: Receiving
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_state
+        name: Receiver
+        color: amber
+        grid_options:
+          columns: 6
+        visibility:
+          - condition: state
+            entity: sensor.gb3oo_lynx_rx_state
+            state: Searching
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_state
+        name: Receiver
+        color: red
+        grid_options:
+          columns: 6
+        visibility:
+          - condition: state
+            entity: sensor.gb3oo_lynx_rx_state
+            state_not:
+              - Receiving
+              - Searching
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_source
+        name: On screen
+        icon: mdi:import
+        grid_options:
+          columns: 6
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_station
+        name: Station
+        color: blue
+        grid_options:
+          columns: 12
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_frequency
+        name: Frequency
+        icon: mdi:sine-wave
+        grid_options:
+          columns: 6
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_symbol_rate
+        name: Symbol rate
+        icon: mdi:waveform
+        grid_options:
+          columns: 6
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_modcod
+        name: MODCOD
+        icon: mdi:dots-grid
+        grid_options:
+          columns: 4
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_video
+        name: Video
+        icon: mdi:filmstrip
+        grid_options:
+          columns: 4
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_audio
+        name: Sound
+        icon: mdi:volume-high
+        grid_options:
+          columns: 4
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Signal
+        icon: mdi:signal
+      - type: gauge
+        entity: sensor.gb3oo_lynx_rx_mer
+        name: MER
+        min: 0
+        max: 30
+        needle: true
+        severity:
+          red: 0
+          yellow: 6
+          green: 10
+        grid_options:
+          columns: 4
+      - type: gauge
+        entity: sensor.gb3oo_lynx_rx_margin
+        name: Margin
+        min: -3
+        max: 25
+        needle: true
+        severity:
+          red: -3
+          yellow: 1
+          green: 3
+        grid_options:
+          columns: 4
+      - type: gauge
+        entity: sensor.gb3oo_lynx_rx_level
+        name: Level
+        min: -100
+        max: -20
+        needle: true
+        severity:
+          red: -100
+          yellow: -85
+          green: -75
+        grid_options:
+          columns: 4
+      - type: history-graph
+        title: MER and margin, last 24 hours
+        hours_to_show: 24
+        entities:
+          - entity: sensor.gb3oo_lynx_rx_mer
+            name: MER
+          - entity: sensor.gb3oo_lynx_rx_margin
+            name: Margin
+        grid_options:
+          columns: 12
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Remote Rx and board
+        icon: mdi:access-point-network
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_remote_1_state
+        name: Remote 1
+        icon: mdi:antenna
+        grid_options:
+          columns: 6
+      - type: tile
+        entity: sensor.gb3oo_lynx_rx_remote_1_callsign
+        name: Remote 1 hears
+        grid_options:
+          columns: 6
+      - type: tile
+        entity: binary_sensor.gb3oo_lynx_rx_remote_rx_fault
+        name: Remote Rx down
+        grid_options:
+          columns: 6
+      - type: tile
+        entity: binary_sensor.gb3oo_lynx_rx_fault
+        name: Receiver fault
+        grid_options:
+          columns: 6
+      - type: gauge
+        entity: sensor.gb3oo_lynx_rx_cpu_temperature
+        name: Processor
+        min: 20
+        max: 90
+        severity:
+          green: 20
+          yellow: 65
+          red: 80
+        grid_options:
+          columns: 4
+      - type: gauge
+        entity: sensor.gb3oo_lynx_rx_cpu_load
+        name: Load
+        min: 0
+        max: 100
+        severity:
+          green: 0
+          yellow: 70
+          red: 90
+        grid_options:
+          columns: 4
+      - type: gauge
+        entity: sensor.gb3oo_lynx_rx_fan
+        name: Fan
+        min: 0
+        max: 100
+        grid_options:
+          columns: 4
+      - type: entities
+        entities:
+          - entity: sensor.gb3oo_lynx_rx_mode
+            name: Mode
+          - entity: sensor.gb3oo_lynx_rx_player_restarts
+            name: Player restarts
+          - entity: sensor.gb3oo_lynx_rx_uptime
+            name: Lynx running for
+          - entity: sensor.gb3oo_lynx_rx_disk_free
+            name: Disk free
+          - entity: binary_sensor.gb3oo_lynx_rx_picotuner
+            name: Picotuner
+          - entity: sensor.gb3oo_lynx_rx_batc_reachable
+            name: BATC reachable (1 yes, 2 no)
+          - entity: sensor.gb3oo_lynx_rx_version
+            name: Version
+        grid_options:
+          columns: 12
