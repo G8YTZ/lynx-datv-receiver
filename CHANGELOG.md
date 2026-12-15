@@ -2,6 +2,11 @@
 
 All notable changes to Lynx are documented here, in reverse chronological order. Kept as short, scannable headlines - see the git history for full detail on any entry.
 
+## 2026-12-15
+
+**Fixed**
+- After a jump from one station to another while locked (QuickLynx), the Picotuner card could keep the last station's callsign until the new one's name came round (Martin G8KOE: Callsign PA5EN, Service DH1RK). A callsign is now held only on the same frequency.
+
 ## 2026-12-12
 
 **New**
