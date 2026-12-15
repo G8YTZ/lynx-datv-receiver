@@ -1954,8 +1954,13 @@ def picotuner_monitor():
                         rx_line_held_callsign(parts, picotuner_state)
                     if call or rx_line_bare_lock(parts):
                         picotuner_state["locked"] = True
-                        picotuner_state["callsign"] = call or (
-                            picotuner_state.get("callsign", "") if picotuner_state.get("locked") else "")
+                        # Only what this line says, or the name held for
+                        # the SAME frequency (rx_line_held_callsign). Holding
+                        # the last name whatever the frequency kept the old
+                        # station's callsign after a jump straight to
+                        # another while locked (QuickLynx, Martin G8KOE,
+                        # 15 Dec 2026: Callsign PA5EN, Service DH1RK).
+                        picotuner_state["callsign"] = call
                         picotuner_state["frequency"] = parts[0].rstrip("TB")
                     else:
                         picotuner_state["locked"] = False
@@ -1978,8 +1983,13 @@ def picotuner_monitor():
                         rx_line_held_callsign(parts, picotuner_state_b)
                     if call or rx_line_bare_lock(parts):
                         picotuner_state_b["locked"] = True
-                        picotuner_state_b["callsign"] = call or (
-                            picotuner_state_b.get("callsign", "") if picotuner_state_b.get("locked") else "")
+                        # Only what this line says, or the name held for
+                        # the SAME frequency (rx_line_held_callsign). Holding
+                        # the last name whatever the frequency kept the old
+                        # station's callsign after a jump straight to
+                        # another while locked (QuickLynx, Martin G8KOE,
+                        # 15 Dec 2026: Callsign PA5EN, Service DH1RK).
+                        picotuner_state_b["callsign"] = call
                         picotuner_state_b["frequency"] = parts[0].rstrip("TB")
                     else:
                         picotuner_state_b["locked"] = False
