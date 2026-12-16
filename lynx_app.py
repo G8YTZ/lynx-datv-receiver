@@ -5820,7 +5820,35 @@ def remote_quality_monitor(index: int):
 # shared at build time, so nobody else can retune a Slave; versioned with
 # the time Save was pressed, so a replayed old packet cannot wind it back.
 REMOTE_CFG_MAGIC = "LYNXCFG1"
-REMOTE_CFG_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency")
+REMOTE_CFG_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "hosts")
+
+# The receivers a Remote Rx sends its pictures to, in order (16 Dec 2026):
+# names or IPv4 addresses, up to three. The Remote Rx keeps the address it
+# was installed with on the end of whatever is sent, so a wrong list can
+# never strand it.
+REMOTE_HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")
+REMOTE_MAX_HOSTS = 3
+
+
+def remote_hosts_list(raw):
+    """"a, b c" -> ["a", "b", "c"]; None for blank (leave the Remote Rx's
+    own list alone). Raises ValueError naming anything that is not a
+    host name or address, or more than three."""
+    if raw is None:
+        return None
+    items = [h for h in re.split(r"[\s,;]+", str(raw).strip()) if h]
+    if not items:
+        return None
+    bad = [h for h in items if not REMOTE_HOST_RE.match(h)]
+    if bad:
+        raise ValueError(f"not a host name or address: {', '.join(bad)}")
+    out = []
+    for h in items:
+        if h not in out:
+            out.append(h)
+    if len(out) > REMOTE_MAX_HOSTS:
+        raise ValueError(f"at most {REMOTE_MAX_HOSTS} receivers")
+    return out
 
 
 def _remote_cfg_latency(cfg: dict):
@@ -5836,6 +5864,13 @@ def _remote_cfg_latency(cfg: dict):
     try:
         return max(20, min(8000, int(raw)))
     except (TypeError, ValueError):
+        return None
+
+
+def _remote_cfg_hosts(cfg: dict):
+    try:
+        return remote_hosts_list(cfg.get("hosts"))
+    except ValueError:
         return None
 
 
@@ -5866,7 +5901,9 @@ def remote_wanted_settings(i: int):
         # SRT packets on a distant AP, fixable only over ssh).
         "body": {"v": int(cfg.get("settings_version") or 0), "freq_khz": freq, "sr": sr,
                  "name": str(cfg.get("name") or ""), "locator": str(cfg.get("locator") or ""),
-                 "srt_latency": _remote_cfg_latency(cfg)},
+                 "srt_latency": _remote_cfg_latency(cfg),
+                 # null when never set: the Remote Rx keeps its own list.
+                 "hosts": _remote_cfg_hosts(cfg)},
     }
 
 
@@ -6190,6 +6227,20 @@ def remote_source_monitor(index: int):
                         st["net_dbm"] = _remote_int_or_none(parts, 2)
                         st["net_link"] = _remote_int_or_none(parts, 3)
                     continue
+                if line.startswith("DST"):
+                    # "DST active n/N host" or "DST standby n/N host"
+                    # (16 Dec 2026): this Remote Rx has a list of
+                    # receivers; "active" means its pictures come here,
+                    # "standby" that they go to the host named. An older
+                    # Remote Rx, or one with a single receiver, sends no
+                    # DST line, and the panel shows no row.
+                    parts = line.split()
+                    if len(parts) >= 4 and parts[1] in ("active", "standby"):
+                        st["dst_role"] = parts[1]
+                        st["dst_pos"] = parts[2]
+                        st["dst_host"] = parts[3]
+                        st["dst_seen"] = time.time()
+                    continue
                 if line.startswith("SITE"):
                     # "SITE <locator> <name>" - locator first because a
                     # name contains spaces and a locator does not, so
@@ -6232,6 +6283,13 @@ def remote_source_monitor(index: int):
             # The reply goes back to the address and port the heartbeat came
             # from: the Slave's router keeps that path open, so this works
             # behind NAT with no port forwarding at the Slave's site.
+            # A reply to every heartbeat (16 Dec 2026): how a Remote Rx with
+            # a list of receivers knows this one is here. Unsigned, as it
+            # carries nothing; an older Remote Rx's parsers reject it.
+            try:
+                sock.sendto(b"LYNXACK1\n", addr)
+            except OSError:
+                pass
             remote_send_settings_if_due(index, sock, addr)
             remote_send_update_if_due(index, sock, addr)
         except socket.timeout:
@@ -6673,6 +6731,9 @@ class RemoteSourceConfigUpdate(BaseModel):
     # a default here would push a value at every card the first time
     # anybody pressed Save on this page.
     srt_latency: Optional[int] = None
+    # Receivers to send the pictures to, in order: "a, b, c". Blank or
+    # None leaves the Remote Rx's own list alone.
+    hosts: Optional[str] = None
 
 
 class LocalMinitiounerConfigUpdate(BaseModel):
@@ -9405,6 +9466,12 @@ def get_status():
                 "net_kind": st.get("net_kind"),
                 "net_dbm": st.get("net_dbm"),
                 "net_link": st.get("net_link"),
+                # With a list of receivers: "active" (pictures come here)
+                # or "standby" (they go to dst_host). Dropped once the
+                # Remote Rx stops saying, so an old answer never lingers.
+                "dst_role": st.get("dst_role") if time.time() - (st.get("dst_seen") or 0) < 15 else None,
+                "dst_pos": st.get("dst_pos"),
+                "dst_host": st.get("dst_host"),
                 "settings": remote_settings_state(i),
                 # What the Remote Rx is running, and whether that
                 # matches this receiver. "behind" is only ever True when
@@ -10809,6 +10876,11 @@ def config_page():
                                 <div class="small text-muted mt-1">How long SRT may spend recovering lost packets. Blank leaves the Remote Rx's own setting alone. Raise it (1000) for a site on Wi-Fi or a poor link: the cost is that much extra delay.</div>
                             </div>
                             <div class="col-12">
+                                <label class="form-label small mb-1" for="rs-hosts">Receivers, in order</label>
+                                <input type="text" maxlength="200" class="form-control form-control-sm" id="rs-hosts" placeholder="gb3oo.example.net, 192.168.70.71">
+                                <div class="small text-muted mt-1">Where the Remote Rx sends its pictures: up to three names or addresses. It uses the first one that is answering and comes back up the list when a better one has answered for 30 s. The address it was installed with always stays on the end, so a mistake here cannot strand it. Blank leaves its own list alone. Every receiver listed needs this version of Lynx. SRT only.</div>
+                            </div>
+                            <div class="col-12">
                                 <label class="form-label small mb-1" for="rs-key">Key</label>
                                 <input type="password" autocomplete="off" class="form-control form-control-sm" id="rs-key" placeholder="from the Remote Rx's install">
                             </div>
@@ -11750,6 +11822,7 @@ async function loadCurrentConfig() {
         // value alone", and showing a default here would turn opening
         // the page and pressing Save into a silent change.
         document.getElementById('rs-latency').value = rs0.srt_latency || '';
+        document.getElementById('rs-hosts').value = rs0.hosts || '';
         document.getElementById('rs-key').value = rs0.key || '';
         // The second tuning figure is not the same quantity on both
         // tuners: a Minitiouner takes a symbol rate in kS/s, a Knucker
@@ -12373,6 +12446,7 @@ async function saveRemoteSource() {
             name: document.getElementById('rs-name').value.trim(),
             locator: document.getElementById('rs-locator').value.trim().toUpperCase(),
             srt_latency: parseInt(document.getElementById('rs-latency').value, 10) || null,
+            hosts: document.getElementById('rs-hosts').value.trim() || null,
             key: document.getElementById('rs-key').value.trim()
         }};
         const r = await fetch('/api/config', {
@@ -15768,6 +15842,11 @@ def update_config(req: ConfigUpdateRequest):
                 existing = on_disk.get('remote_source')
                 srcs = [dict(existing)] if isinstance(existing, dict) and existing else [{}]
             new = req.remote_source.model_dump()
+            try:
+                hl = remote_hosts_list(new.get("hosts"))
+            except ValueError as e:
+                raise HTTPException(400, f"Remote Rx receivers: {e}")
+            new["hosts"] = ", ".join(hl) if hl else None
             # Stamp the time of saving as the settings version whenever
             # anything the Slave runs (or its key) changes. Time always goes
             # up, even after a config restore, and the Slave only ever
@@ -17192,6 +17271,13 @@ async function updateStatus() {
                 rows.push(['Wi-Fi', s]);
             } else if (rem.net_kind === 'wired') {
                 rows.push(['Network', 'wired']);
+            }
+            // A Remote Rx with a list of receivers says which one its
+            // pictures go to. None for one receiver, or an older unit.
+            if (rem.dst_role === 'active') {
+                rows.push(['Pictures', 'Coming here (receiver ' + rem.dst_pos + ')']);
+            } else if (rem.dst_role === 'standby') {
+                rows.push(['Pictures', 'Going to ' + rem.dst_host + ' (this receiver is ' + rem.dst_pos.split('/')[0] + ' of ' + rem.dst_pos.split('/')[1] + ')']);
             }
             const se = rem.settings;
             if (se && se.state !== 'not reported') {

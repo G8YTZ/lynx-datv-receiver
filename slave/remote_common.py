@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 
+import destinations
 import net_info
 import updater
 
@@ -205,6 +206,10 @@ def parse_settings_packet(data: bytes, key: str):
         except (ValueError, TypeError):
             return None
         st["srt_latency"] = max(20, min(8000, lat))
+    # Where to send the pictures, optional (16 Dec 2026). Absent from an
+    # older repeater, which must mean "leave the list alone": None. An
+    # empty list means "only the addresses in the conf".
+    st["hosts"] = destinations.clean_hosts(st.get("hosts"))
     return st
 
 
@@ -272,6 +277,21 @@ class StatusSender(threading.Thread):
         # heartbeat comes from, which is what gets through NAT.
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("", 0))
+        # With no key there is no SettingsReceiver on this socket, but a
+        # list of receivers still needs their replies read to know which
+        # are answering. With a key, the SettingsReceiver reads them.
+        dest = getattr(args, "dest", None)
+        if dest is not None and dest.several() and not args.key:
+            threading.Thread(target=self._read_replies, daemon=True,
+                             name="replies").start()
+
+    def _read_replies(self):
+        while True:
+            try:
+                data, addr = self.sock.recvfrom(4096)
+                self.args.dest.note_reply(addr[0])
+            except OSError:
+                time.sleep(1)
 
     def run(self):
         sock = self.sock
@@ -298,12 +318,35 @@ class StatusSender(threading.Thread):
         #
         # Cheap: two small reads from /proc and sysfs, no subprocess.
         # See net_info.py for why it is not `iw`.
+        dest = getattr(self.args, "dest", None)
         while self.running:
             snap = self.tuner.snapshot()
             rx = build_status_line(snap, self.args.freq)
             payload = f"{site}\n{rx}" if site else rx
             payload += ("\n" + cfg_line + "\n" + ver_line + "\n" + tun_line
                         + "\n" + net_info.heartbeat_line())
+            # With a list of receivers (16 Dec 2026), the heartbeat goes
+            # to every one of them, each told whether it is getting the
+            # pictures ("DST active ..." or "DST standby ..."), so a
+            # receiver that has gone can be seen coming back. The
+            # quality block and the video go to the active one only.
+            # With one receiver nothing changes, not even the bytes.
+            if dest is not None and dest.several():
+                try:
+                    dest.tick()
+                except Exception as e:      # never the heartbeat's end
+                    print(f"[dest] {e}", file=sys.stderr)
+                self.args.host = dest.host
+                for h, dst_line in dest.heartbeat_targets():
+                    if h == self.args.host:
+                        continue
+                    try:
+                        sock.sendto((payload + "\n" + dst_line + "\n").encode(),
+                                    (h, self.args.status_port))
+                    except OSError as e:
+                        print(f"[status] send to {h} failed ({e}) - continuing",
+                              file=sys.stderr)
+                payload += "\n" + dest.heartbeat_targets()[dest.active][1]
             try:
                 sock.sendto((payload + "\n").encode(),
                             (self.args.host, self.args.status_port))
@@ -373,6 +416,19 @@ class SettingsReceiver(threading.Thread):
             except OSError:
                 time.sleep(1)
                 continue
+            # Any reply shows that receiver is there (16 Dec 2026). An
+            # ACK says nothing else. With several receivers, only the
+            # one getting our pictures may configure or update us, so
+            # two holding different settings cannot pull us about.
+            dest = getattr(self.args, "dest", None)
+            if dest is not None:
+                dest.note_reply(addr[0])
+                if destinations.is_ack(data):
+                    continue
+                if not dest.is_active_addr(addr[0]):
+                    continue
+            elif destinations.is_ack(data):
+                continue
             # An update command, on the same socket and signed the same
             # way, under its own magic. Checked first: both parsers
             # reject anything that is not theirs, so order only decides
@@ -394,7 +450,8 @@ class SettingsReceiver(threading.Thread):
                 continue
             print(f"[settings] version {st['v']} from {addr[0]}: "
                   f"{st['freq_khz']} kHz, {st['sr']} ({self.args.sr_units}), "
-                  f"name {st['name']!r}, locator {st['locator']!r} "
+                  f"name {st['name']!r}, locator {st['locator']!r}, "
+                  f"receivers {st['hosts'] if st['hosts'] is not None else '(unchanged)'} "
                   f"- saved, restarting to apply")
             self.on_new()
             return
@@ -407,6 +464,10 @@ def add_common_args(ap, sr_help: str):
     rate for a Minitiouner, channel bandwidth for a Knucker.
     """
     ap.add_argument("host", help="Lynx receiver's address at the repeater end")
+    ap.add_argument("--hosts", default="",
+                    help="more receivers to fall back to, in order "
+                         "(LYNX_HOSTS in the conf): the pictures go to the "
+                         "first one answering")
     ap.add_argument("--freq", type=int, required=True,
                     help="frequency in kHz, e.g. 438000")
     ap.add_argument("--sr", type=int, required=True, help=sr_help)
@@ -496,6 +557,22 @@ def prepare(args, sr_units: str, tuner_kind: str):
         if saved.get("srt_latency") is not None and \
                 hasattr(args, "srt_latency"):
             args.srt_latency = int(saved["srt_latency"])
+
+    # The receivers, in order (16 Dec 2026): those the repeater sent first,
+    # then the conf's own, so a list pushed by mistake can never leave the
+    # card with nowhere to go. A local Remote Rx has only its receiver.
+    conf_hosts = [args.host] + (destinations.clean_hosts(
+        getattr(args, "hosts", "") or "", limit=8) or [])
+    # Plain UDP video (on a LAN) is sent from the tuner's own start-up
+    # and cannot follow a move, so a list applies to SRT only.
+    single = args.local or getattr(args, "transport", "srt") != "srt"
+    if single:
+        conf_hosts = [args.host]
+    sent = destinations.clean_hosts(saved.get("hosts")) if saved and not single else None
+    args.dest = destinations.Destinations(destinations.merge(sent, conf_hosts))
+    args.host = args.dest.host
+    if args.dest.several():
+        print(f"[dest] receivers in order: {', '.join(args.dest.hosts)}")
 
     if args.status_port == 9997:
         print("Refusing port 9997: Lynx binds that for its own local Picotuner.",

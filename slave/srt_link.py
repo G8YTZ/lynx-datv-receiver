@@ -137,12 +137,22 @@ class SrtSender(threading.Thread):
 
     def __init__(self, host, port, latency_ms, streamid, stop):
         super().__init__(daemon=True, name="srt-sender")
+        self.port, self.latency_ms, self.streamid = port, latency_ms, streamid
         self.cmd = ["srt-live-transmit",
                     f"udp://127.0.0.1:{ALIGNED_LOCAL_PORT}",
                     srt_target(host, port, latency_ms, streamid)]
         self.stop = stop
         self.proc = None
         self.starts = 0
+
+    def retarget(self, host):
+        """Send to another receiver (16 Dec 2026, the list of
+        destinations): the next caller started goes there, and the one
+        running is ended so that happens now."""
+        self.cmd = self.cmd[:2] + [srt_target(host, self.port, self.latency_ms,
+                                              self.streamid)]
+        print(f"[srt] moving to {host}", flush=True)
+        self.terminate()
 
     def run(self):
         while not self.stop.is_set():

@@ -195,6 +195,25 @@ sudo systemctl restart lynx-slave
 
 The frequency, the second tuning figure (symbol rate for a Minitiouner, bandwidth for a Knucker), name and locator in this file are only used until the repeater sends its own, so you can leave them.
 
+### More than one receiver
+
+A Remote Rx can hold a list of receivers, in order, and send its pictures to the first one that is answering. Add the others to the conf, space separated:
+
+```
+LYNX_HOSTS="gb3oo-backup.example.net 192.168.70.71"
+```
+
+The repeater can also send a list of up to three, from **Config**, **Remote Rx**, **Receivers, in order**. Its list goes first and the conf's addresses always stay on the end, so a list sent by mistake can never leave the Remote Rx with nowhere to go.
+
+How it behaves:
+
+- **The heartbeat goes to every receiver in the list**, a few hundred bytes every two seconds each. Each receiver's panel shows **Pictures**: **Coming here**, or **Going to** whichever receiver has them.
+- **The pictures go to one**: the first in the list that has answered in the last 10 s. When it stops answering for 10 s, they move down the list. When a better one has answered for 30 s, they move back up.
+- **Nothing answering, nothing moves.** With no receiver answering, the Remote Rx stays where it is and keeps calling.
+- **Settings and updates are taken from the receiver getting the pictures only**, so two receivers with different settings cannot pull it about.
+- **SRT only.** With `TRANSPORT="udp"` the video stays with `LYNX_HOST`.
+- **Every receiver in the list needs Lynx from 16 Dec 2026 or later.** An older one does not answer the heartbeat and would look switched off; with older receivers only, a Remote Rx stays on the first in its list, exactly as before.
+
 ## Step 5: Set it up at the repeater
 
 On the Lynx at the repeater, open the web page, then **Config**, **Remote Rx**:
@@ -218,7 +237,7 @@ If the Remote Rx comes in over the internet rather than an SD-WAN, the repeater'
 | 10997 | Status (lock, callsign) and the settings sent back |
 | 10901 | Quality (MER and level, or SNR and SNQ) |
 
-Nothing needs opening at the remote site. The Remote Rx only ever dials out: It sends its heartbeat and its video to the repeater, and the repeater replies to whatever address those arrived from. So the person hosting the Remote Rx needs no router changes at all, which matters when that person is not you.
+Each receiver in a Remote Rx's list needs the same three ports. Nothing needs opening at the remote site. The Remote Rx only ever dials out: It sends its heartbeat and its video to the repeater, and the repeater replies to whatever address those arrived from. So the person hosting the Remote Rx needs no router changes at all, which matters when that person is not you.
 
 #### Doing it on an ordinary ISP box
 

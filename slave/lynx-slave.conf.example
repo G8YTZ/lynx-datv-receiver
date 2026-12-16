@@ -10,6 +10,17 @@
 # Where the repeater's Lynx receiver is.
 LYNX_HOST="192.168.0.160"
 
+# More receivers to fall back to, in order, space separated (names or
+# addresses). The pictures go to the first one in the whole list that is
+# answering, and come back up the list when a better one has answered
+# for 30 s. The repeater's Lynx can also send a list of up to three
+# (Config, Remote Rx, Receivers); it goes first, and these always stay
+# on the end, so a wrong list sent by mistake can never strand this
+# Remote Rx. Every receiver in a list needs Lynx from 16 Dec 2026 or
+# later: an older one does not answer, and would look switched off.
+# SRT only: plain UDP video stays with LYNX_HOST.
+#LYNX_HOSTS="gb3oo.example.net 192.168.70.71"
+
 # What to tune. Frequency in kHz, symbol rate in kS/s.
 FREQ="1304000"
 SR="2000"

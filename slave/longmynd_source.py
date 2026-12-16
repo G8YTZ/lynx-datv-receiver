@@ -468,6 +468,9 @@ def main():
         srt_link.AlignerThread(stop).start()
         sender = srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
                                     args.name, stop)
+        # A list of receivers moves the pictures with the heartbeat.
+        if getattr(args, "dest", None) is not None:
+            args.dest.on_switch.append(sender.retarget)
         sender.start()
 
     # TS straight to the repeater rather than to localhost and forwarded.

@@ -2,6 +2,11 @@
 
 All notable changes to Lynx are documented here, in reverse chronological order. Kept as short, scannable headlines - see the git history for full detail on any entry.
 
+## 2026-12-16
+
+**New**
+- **A Remote Rx can send to a list of receivers, in order.** Up to three from the repeater (Config, Remote Rx, Receivers, in order), plus any in the Remote Rx's own conf (`LYNX_HOSTS`), which always stay on the end so a mistaken list cannot strand it. The heartbeat goes to all of them and each receiver now answers it; the pictures go to the first one answering, move down the list after 10 s of silence and back up after 30 s of a better one answering. Settings and updates are taken only from the receiver getting the pictures. Each panel shows where the pictures are going. SRT only; every receiver in a list needs this version, and with older ones a Remote Rx behaves exactly as before.
+
 ## 2026-12-15
 
 **Fixed**

@@ -500,8 +500,12 @@ def main():
     # Longmynd needs is not started at all.
     if args.transport == "srt":
         ts_host, ts_port = "127.0.0.1", srt_link.ALIGNED_LOCAL_PORT
-        srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
-                           args.name, stop).start()
+        sender = srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
+                                    args.name, stop)
+        # A list of receivers moves the pictures with the heartbeat.
+        if getattr(args, "dest", None) is not None:
+            args.dest.on_switch.append(sender.retarget)
+        sender.start()
     else:
         ts_host, ts_port = args.host, args.video_port
 

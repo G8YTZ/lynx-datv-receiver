@@ -24,6 +24,7 @@ ARGS=("$LYNX_HOST" --freq "$FREQ" --sr "$SR")
 [ -n "${SRT_PORT:-}" ]     && ARGS+=(--srt-port "$SRT_PORT")
 [ -n "${SRT_LATENCY:-}" ]  && ARGS+=(--srt-latency "$SRT_LATENCY")
 [ -n "${KEY:-}" ]          && ARGS+=(--key "$KEY")
+[ -n "${LYNX_HOSTS:-}" ]   && ARGS+=(--hosts "$LYNX_HOSTS")
 [ "${LOCAL:-}" = yes ]     && ARGS+=(--local)
 
 # From the repo checkout, so a git pull updates the Slave. LYNX_SLAVE_DIR
