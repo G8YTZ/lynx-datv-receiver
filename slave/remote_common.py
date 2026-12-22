@@ -99,6 +99,47 @@ DEFAULT_HUB_CONTROL_PORT = 9930
 SETTINGS_MAGIC = "LYNXCFG1"
 DEFAULT_SETTINGS_FILE = "/var/lib/lynx-slave/settings.json"
 
+# Wi-Fi networks from the hub's page ride in the settings, their passwords
+# encrypted with the key the packet is signed with (the signature covers
+# them too). They are handed to lynx-wifi (root, slave/lynx_wifi.py) in
+# this file, readable by us and root only, and taken out of the saved
+# settings so no password sits in settings.json.
+WIFI_PENDING_FILE = "/var/lib/lynx-slave/wifi.json"
+
+
+def wifi_stream(key: str, nonce: bytes, n: int) -> bytes:
+    enc = hmac.new(key.encode(), b"lynx-wifi-enc", hashlib.sha256).digest()
+    out = b""
+    while len(out) < n:
+        out += hmac.new(enc, nonce + (len(out) // 32).to_bytes(4, "big"), hashlib.sha256).digest()
+    return out[:n]
+
+
+def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
+    """Pull the Wi-Fi list out of a settings set, decrypt its passwords and
+    leave it for lynx-wifi. Returns how many networks, or None if none came."""
+    wifi = st.pop("wifi", None)
+    if not isinstance(wifi, list):
+        return None
+    nets = []
+    for w in wifi[:8]:
+        try:
+            ssid = str(w["ssid"])[:32]
+            psk = ""
+            if w.get("psk"):
+                nonce, ct = bytes.fromhex(w["psk"]["n"]), bytes.fromhex(w["psk"]["ct"])
+                psk = bytes(a ^ b for a, b in zip(ct, wifi_stream(key, nonce, len(ct)))).decode()
+        except (KeyError, TypeError, ValueError, UnicodeDecodeError):
+            continue
+        if ssid and (psk == "" or 8 <= len(psk) <= 63):
+            nets.append({"ssid": ssid, "psk": psk})
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"v": st.get("v"), "networks": nets}, f)
+    os.replace(tmp, path)
+    return len(nets)
+
 
 def load_settings(path):
     """The last settings the repeater sent, or {} if there are none."""
@@ -405,12 +446,22 @@ class SettingsReceiver(threading.Thread):
             if cmd is not None:
                 self.handle_update(cmd, addr)
                 continue
-            st = next((t for t in (parse_settings_packet(data, k) for k in keys)
-                       if t is not None), None)
+            st, signed_by = None, None
+            for k in keys:
+                st = parse_settings_packet(data, k)
+                if st is not None:
+                    signed_by = k
+                    break
             if st is None:
                 continue
             if st["v"] <= self.args.settings_version:
                 continue   # what we have, or older: a late or replayed packet
+            try:
+                n = take_wifi(st, signed_by)
+                if n is not None:
+                    print(f"[settings] {n} Wi-Fi network(s) from the hub, passed to lynx-wifi")
+            except OSError as e:
+                print(f"[settings] could not keep the Wi-Fi networks: {e}", file=sys.stderr)
             try:
                 save_settings(self.args.settings_file, st)
             except OSError as e:

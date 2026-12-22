@@ -143,6 +143,11 @@ def srt_target(host, port, latency_ms, streamid, passphrase=""):
     return f"srt://{host}:{port}?{q}"
 
 
+# Touched every 15 s while our SRT is connected: proof the far end (the hub)
+# is reachable from the network we are on.
+HUB_OK_FILE = "/dev/shm/lynx-slave-hub-ok"
+
+
 class SrtSender(threading.Thread):
     """Keeps srt-live-transmit running, restarting it whenever it exits."""
 
@@ -157,6 +162,20 @@ class SrtSender(threading.Thread):
         self.stop = stop
         self.proc = None
         self.starts = 0
+        self.connected = False
+        threading.Thread(target=self._mark, daemon=True, name="srt-ok").start()
+
+    def _mark(self):
+        """While the far end has us, say so in HUB_OK_FILE (memory, not the
+        card): lynx-wifi tries another network when it goes stale."""
+        while not self.stop.is_set():
+            if self.connected:
+                try:
+                    with open(HUB_OK_FILE, "w") as f:
+                        f.write(f"{time.time():.0f}\n")
+                except OSError:
+                    pass
+            self.stop.wait(15)
 
     def run(self):
         while not self.stop.is_set():
@@ -182,11 +201,16 @@ class SrtSender(threading.Thread):
                     # has gone (a reboot of the receiver, a broken link): it
                     # carries on reading UDP and throwing it away for ever.
                     # So a disconnect means start a fresh caller.
-                    if "disconnected" in line.lower():
+                    low = line.lower()
+                    if "connected" in low and "disconnected" not in low:
+                        self.connected = True
+                    if "disconnected" in low:
+                        self.connected = False
                         print("[srt] receiver went away - calling again",
                               flush=True)
                         self.proc.terminate()
                         break
+                self.connected = False
                 try:
                     self.proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:

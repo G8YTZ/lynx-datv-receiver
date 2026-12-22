@@ -336,7 +336,29 @@ if [ "$here" != "$default_dir" ] && ! grep -q '^LYNX_SLAVE_DIR=' "$conf"; then
     echo "Added to $conf: LYNX_SLAVE_DIR=\"$here\""
 fi
 
+# Wi-Fi set from the hub's page, and the way back to a network that reaches
+# the hub (slave/lynx_wifi.py, as root every 30 s). It does nothing unless
+# this receiver is joined to a hub.
+sudo tee /etc/systemd/system/lynx-wifi.service >/dev/null <<UNIT
+[Unit]
+Description=Lynx Remote Rx Wi-Fi (networks from the hub, and the way back)
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $here/lynx_wifi.py
+UNIT
+sudo tee /etc/systemd/system/lynx-wifi.timer >/dev/null <<'UNIT'
+[Unit]
+Description=Lynx Remote Rx Wi-Fi check every 30 s
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=30
+AccuracySec=5
+[Install]
+WantedBy=timers.target
+UNIT
+
 sudo systemctl daemon-reload
+sudo systemctl enable --now lynx-wifi.timer >/dev/null 2>&1 || true
 sudo systemctl enable lynx-slave >/dev/null
 sudo systemctl restart lynx-slave
 echo "lynx-slave restarted. Follow it with:  journalctl -u lynx-slave -f"

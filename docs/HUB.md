@@ -31,6 +31,12 @@ The same command repairs a damaged conf: any line that isn't a comment or a sett
 
 The Remote Rx trusts both keys, so either can be withdrawn on its own. Settings carry a version, and the hub's are the time they were saved, so the newest change wins: manage each receiver from one place.
 
+## Its Wi-Fi, from the hub's page
+
+Under a managed receiver, **+ Wi-Fi network** adds a network name and password; Save sends the list with its settings, the passwords encrypted with its hub key. The receiver (Raspberry Pi OS Bookworm or later, which uses NetworkManager) keeps them as `lynx-wifi-1`, `-2`, … with the first preferred, and never touches the network it was set up on. It joins whichever known network is in range, so the way to move a receiver is to add the new site's network, then take it there.
+
+If it can't reach the hub for 3 minutes on Wi-Fi, `lynx-wifi` (a root timer the installer adds) tries the next known network in range, the one that last reached the hub first. A wrong password or a network with no internet therefore can't strand it.
+
 ## By hand, instead of joining
 
 The hub's page shows each managed receiver's settings under *Its settings by hand*: `LYNX_HOST`, `TRANSPORT="srt"`, `SRT_PORT`, `HUB_NAME`, `SRT_PASSPHRASE`, `HUB_CONTROL_PORT` and `HUB_KEY`. Put only `NAME="value"` lines in the conf; keep `KEY` as it is. Then restart lynx-slave as its own command, not in the file.
