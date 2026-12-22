@@ -11,6 +11,15 @@ if [ -f /tmp/ca.pem ]; then
     sed -i.build 's|http://|https://|' /etc/apt/sources.list.d/*.sources    # put back at the end
 fi
 
+echo "== Leaving out what a Zero 2 W has no use for"
+# Pi 5 and Pi 4 parts, kernel headers, firmware for other makes of Wi-Fi:
+# about a third of the download. The boot partition isn't attached, so what
+# the kernel's own scripts write there goes nowhere and is cleared.
+apt-get -qq -y purge firmware-atheros firmware-mediatek firmware-libertas \
+    rpi-eeprom rpi-connect-lite mkvtoolnix gdb \
+    'linux-image.*2712.*' 'linux-headers-.*' </dev/null
+rm -rf /boot/firmware/*
+
 apt-get -qq update
 apt-get -qq -y install --no-install-recommends \
     srt-tools git make gcc libc6-dev libusb-1.0-0-dev libasound2-dev \
@@ -113,7 +122,7 @@ echo "== Nothing of this machine left behind"
 apt-get clean
 rm -f /etc/apt/apt.conf.d/99build
 for f in /etc/apt/sources.list.d/*.build; do [ ! -e "$f" ] || mv "$f" "${f%.build}"; done
-rm -rf /var/lib/apt/lists/* /root/.bash_history /home/pi/.bash_history /home/pi/.gitconfig
+rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /var/cache/man/* /root/.bash_history /home/pi/.bash_history /home/pi/.gitconfig
 rm -f /etc/ssh/ssh_host_*
 echo uninitialized > /etc/machine-id
 rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
