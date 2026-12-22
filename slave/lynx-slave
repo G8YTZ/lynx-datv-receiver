@@ -125,6 +125,9 @@ echo "Tuner detected: $KIND (running $SOURCE)" >&2
 # operator overriding detection, and longmynd_source.py would otherwise
 # detect for itself and override the override.
 export LYNX_TUNER_CHOSEN=1
+# And whether somebody chose it: then a tuner of another kind, plugged in
+# later, doesn't change it (slave/tuner_watch.py).
+[ -z "${TUNER:-}" ] || export LYNX_TUNER_FORCED=1
 
 # -u so output reaches the journal as it happens rather than when a
 # buffer fills. Without it a crash can lose the lines explaining it.

@@ -167,6 +167,19 @@ def mark_seen():
         pass
 
 
+def udp_waiting(port, path="/proc/net/udp"):
+    """Bytes nobody has read yet on this loopback port."""
+    try:
+        with open(path) as f:
+            for line in f.readlines()[1:]:
+                p = line.split()
+                if int(p[1].rsplit(":", 1)[1], 16) == port:
+                    return int(p[4].split(":")[1], 16)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
 class SrtSender(threading.Thread):
     """Keeps srt-live-transmit running, restarting it whenever it exits."""
 
@@ -184,6 +197,27 @@ class SrtSender(threading.Thread):
         self.starts = 0
         self.connected = False
         threading.Thread(target=self._mark, daemon=True, name="srt-ok").start()
+        threading.Thread(target=self._watch, daemon=True, name="srt-watch").start()
+
+    def _watch(self):
+        """A caller that has stopped doing its job without ending: the
+        picture piles up unread in front of it, or it has been calling for a
+        minute. run() starts another."""
+        proc, since, piled = None, 0.0, 0
+        while not self.stop.is_set():
+            self.stop.wait(5)
+            if self.proc is not proc:
+                proc, since, piled = self.proc, time.monotonic(), 0
+                continue
+            if proc is None or proc.poll() is not None:
+                continue
+            piled = piled + 1 if udp_waiting(ALIGNED_LOCAL_PORT) > 50000 else 0
+            if self.connected:
+                since = time.monotonic()
+            if piled >= 6 or time.monotonic() - since > 60:
+                print("[srt] srt-live-transmit is stuck " + ("(it has stopped reading)" if piled >= 6
+                      else "(no connection after a minute)") + " - starting it again", flush=True)
+                proc.kill()
 
     def cmd_now(self):
         """The call, with the hub's IPv4 address looked up afresh each time:
