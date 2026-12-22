@@ -414,8 +414,14 @@ class StatusSender(threading.Thread):
         hub = getattr(self.args, "hub_name", "")
         if hub:
             status_to = quality_to = (self.args.host, self.args.hub_control_port)
-            status_head = f"{HUB_MAGIC} status {hub}\n"
-            quality_head = f"{HUB_MAGIC} quality {hub}\n"
+            # With this run's token, which our SRT stream ID carries too: the
+            # hub then takes the heartbeat whatever address it leaves from.
+            # Behind Starlink's carrier NAT the heartbeat and the SRT left
+            # from different public addresses, and the hub, matching by
+            # address, ignored every heartbeat (22 Dec 2026).
+            tok = getattr(self.args, "hub_token", "")
+            status_head = f"{HUB_MAGIC} status {hub} {tok}".rstrip() + "\n"
+            quality_head = f"{HUB_MAGIC} quality {hub} {tok}".rstrip() + "\n"
         else:
             status_to = (self.args.host, self.args.status_port)
             quality_to = (self.args.host, self.args.quality_port)
@@ -607,6 +613,7 @@ def prepare(args, sr_units: str, tuner_kind: str):
     """
     args.sr_units = sr_units
     args.tuner_kind = tuner_kind
+    args.hub_token = os.urandom(8).hex()   # see the heartbeat's header
     # Whoever may send us settings: the repeater's Lynx (KEY), the hub
     # (HUB_KEY), or both. args.key stays "is there any key at all", which
     # is what every source tests before listening for settings.

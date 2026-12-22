@@ -501,7 +501,7 @@ def main():
     if args.transport == "srt":
         ts_host, ts_port = "127.0.0.1", srt_link.ALIGNED_LOCAL_PORT
         srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
-                           (f"publish:{args.hub_name}" if args.hub_name else args.name), stop,
+                           (f"publish:{args.hub_name}:{args.hub_token}" if args.hub_name else args.name), stop,
                            passphrase=args.srt_passphrase).start()
     else:
         ts_host, ts_port = args.host, args.video_port
