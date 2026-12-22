@@ -146,6 +146,18 @@ def srt_target(host, port, latency_ms, streamid, passphrase=""):
 # Touched every 15 s while our SRT is connected: proof the far end (the hub)
 # is reachable from the network we are on.
 HUB_OK_FILE = "/dev/shm/lynx-slave-hub-ok"
+# Touched when the far end answers but refuses us (a new passphrase, say):
+# the network is fine, so lynx-wifi asks to join again rather than moving
+# to another network.
+HUB_SEEN_FILE = "/dev/shm/lynx-slave-hub-seen"
+
+
+def mark_seen():
+    try:
+        with open(HUB_SEEN_FILE, "w") as f:
+            f.write(f"{time.time():.0f}\n")
+    except OSError:
+        pass
 
 
 class SrtSender(threading.Thread):
@@ -202,6 +214,8 @@ class SrtSender(threading.Thread):
                     # carries on reading UDP and throwing it away for ever.
                     # So a disconnect means start a fresh caller.
                     low = line.lower()
+                    if "reject" in low:
+                        mark_seen()
                     if "connected" in low and "disconnected" not in low:
                         self.connected = True
                     if "disconnected" in low:

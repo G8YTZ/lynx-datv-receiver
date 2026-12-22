@@ -34,9 +34,12 @@ CONF = "/etc/lynx-slave.conf"
 PENDING = "/var/lib/lynx-slave/wifi.json"
 STATE = "/var/lib/lynx-wifi/state.json"
 HUB_OK = "/dev/shm/lynx-slave-hub-ok"
+HUB_SEEN = "/dev/shm/lynx-slave-hub-seen"  # the hub answered, though it refused us
 STATUS = "/dev/shm/lynx-wifi-status"      # for the heartbeat: what the hub's page shows
 PREFIX = "lynx-wifi-"
 RESCUE_AFTER = 180          # seconds without the hub before trying another network
+REJOIN_AFTER = 150          # seconds without the hub before asking to join again
+REJOIN_EVERY = 600          # and no more often than this
 SETTLE = 120                # seconds to give a network after switching to it
 
 
@@ -218,12 +221,15 @@ def use_now(st):
 
 
 def rescue(st):
-    """Back to a network that reaches the hub, if this one doesn't."""
+    """Back to a network that reaches the hub, if this one doesn't. A hub
+    that answers but refuses us is reached: that is for maybe_rejoin()."""
     now = time.time()
-    try:
-        ok_at = os.path.getmtime(HUB_OK)
-    except OSError:
-        ok_at = 0
+    ok_at = 0
+    for f in (HUB_OK, HUB_SEEN):
+        try:
+            ok_at = max(ok_at, os.path.getmtime(f))
+        except OSError:
+            pass
     cur = active_wifi()
     if now - ok_at < 60:
         if cur and st.get("last_good") != cur:
@@ -259,18 +265,18 @@ def rescue(st):
 def main():
     if not conf_value("HUB_NAME"):
         return 0                        # not through a hub: nothing to watch
+    st = load_state()
     if subprocess.run(["which", "nmcli"], capture_output=True).returncode:
         if os.path.exists(PENDING):
             log("Wi-Fi from the hub needs NetworkManager (Raspberry Pi OS Bookworm or later)")
             os.remove(PENDING)
-        return 0
-    st = load_state()
-    apply_pending(st)
-    use_now(st)
-    rescue(st)
-    write_status(st)
-    if (st.get("last_good") and
-            now_ok() and st.get("tried")):
+    else:
+        apply_pending(st)
+        use_now(st)
+        rescue(st)
+        write_status(st)
+    maybe_rejoin(st)
+    if st.get("last_good") and now_ok() and st.get("tried"):
         st["tried"] = []
     save_state(st)
     return 0
@@ -329,6 +335,35 @@ def in_range():
                 d = int(f[1]) // 2 - 100
                 seen[f[0]] = max(d, seen.get(f[0], -999))
     return seen
+
+
+def maybe_rejoin(st):
+    """The hub has stopped taking us (a new passphrase or hub key on its
+    page, a new name or port, or we were deleted there): ask to join again,
+    signed with our hub key, so the hub can let us back in with its current
+    details, by itself or with a press of Approve. Also harmless when the
+    hub is simply down: nobody answers, and it tries again later.
+    In its own transient unit, so it outlives this 30-second run and two
+    can't run at once."""
+    now = time.time()
+    try:
+        ok_at = os.path.getmtime(HUB_OK)
+    except OSError:
+        ok_at = 0
+    up_s = float(open("/proc/uptime").read().split()[0])
+    try:
+        rekey = now - os.path.getmtime("/dev/shm/lynx-slave-rekey") < 120
+    except OSError:
+        rekey = False
+    if (min(now - ok_at, up_s) < REJOIN_AFTER and not rekey) or now - st.get("rejoin_at", 0) < REJOIN_EVERY:
+        return
+    st["rejoin_at"] = now
+    here = os.path.dirname(os.path.abspath(__file__))
+    r = subprocess.run(["systemd-run", "--unit", "lynx-rejoin", "--collect", "--quiet",
+                        "/usr/bin/python3", "-u", os.path.join(here, "join_hub.py"), "--auto", "--wait", "9"],
+                       capture_output=True, text=True, timeout=30)
+    log("no hub for a while: asking to join again (journalctl -u lynx-rejoin)" if r.returncode == 0
+        else f"couldn't start asking to join again: {(r.stderr or r.stdout).strip()}")
 
 
 def now_ok():

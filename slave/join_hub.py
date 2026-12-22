@@ -232,16 +232,31 @@ def resolve(host: str, port: int):
     return socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
 
 
-def join(host: str, port: int, me: dict):
+def _auth(key: str, *parts: str) -> str:
+    return hmac.new(key.encode(), "\n".join(parts).encode(), hashlib.sha256).hexdigest()
+
+
+def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
+         wait_min: float = WAIT_MINUTES):
+    """Ask, show the code, wait for the hub's answer.
+
+    With the hub key this receiver already has, the request is signed: a
+    hub that still knows the key (now or as an earlier one) lets it back
+    in by itself with its current details, and proves it with the same
+    key, so no code needs checking. auto: no one is watching, so only an
+    answer proved that way is taken (when there is a key to prove it)."""
     jid = secrets.token_hex(8)
     priv, pub = keypair()
     me = dict(me, pub=pub.hex())
+    if hub_key:
+        me["auth"] = _auth(hub_key, "lynx-join-auth", jid, pub.hex())
     hello = f"LXH1 join {jid}\n{json.dumps(me, separators=(',', ':'))}".encode()
     addr = resolve(host, port)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(3)
     hub_pub, keys, code = None, None, None
-    deadline = time.time() + WAIT_MINUTES * 60
+    deadline = time.time() + wait_min * 60
+    said_no_answer = False
     print(f"  Asking {host} (port {port}) to let this receiver join...")
     last_resolve = time.time()
     while time.time() < deadline:
@@ -260,11 +275,17 @@ def join(host: str, port: int, me: dict):
         try:
             data, src = s.recvfrom(4096)
         except socket.timeout:
-            if not code:
+            if not code and not said_no_answer:
                 print("  No answer yet. Is the hub's page set up with a control port?")
+                said_no_answer = auto
             continue
         if src[0] != addr[0]:
             continue                    # only the hub may answer
+        try:                            # the hub answers: this network reaches it
+            with open("/dev/shm/lynx-slave-hub-seen", "w") as f:
+                f.write(f"{time.time():.0f}\n")
+        except OSError:
+            pass
         head, _, body = data.decode("utf-8", "replace").partition("\n")
         parts = head.split()
         if len(parts) != 3 or parts[0] != "LXH1" or parts[2] != jid:
@@ -285,6 +306,9 @@ def join(host: str, port: int, me: dict):
                 shared = x25519(priv, hub_pub)
                 keys = join_keys(shared, pub, hub_pub)
                 code = join_code(pub, hub_pub)
+                if auto:
+                    print(f"  Asking to join again by itself (code {code})")
+                    continue
                 print()
                 print(f"      Code:  {code}")
                 print()
@@ -294,6 +318,13 @@ def join(host: str, port: int, me: dict):
             elif theirs != hub_pub:
                 continue                # not the hub that gave us the code
             if parts[1] == "welcome":
+                proved = bool(hub_key) and hmac.compare_digest(
+                    str(msg.get("auth", "")), _auth(hub_key, "lynx-join-hub", jid, pub.hex() + hub_pub.hex()))
+                if auto and hub_key and not proved:
+                    print("  An approval came that the hub couldn't prove with this receiver's"
+                          " hub key: ignored, still asking")
+                    time.sleep(3)
+                    continue
                 try:
                     return json.loads(open_sealed(keys[0], keys[1], msg))
                 except (ValueError, KeyError) as e:
@@ -303,7 +334,7 @@ def join(host: str, port: int, me: dict):
         elif parts[1] == "refused":
             print("  The hub's page refused this receiver.")
             return None
-    print(f"  Nobody approved it in {WAIT_MINUTES} minutes. Run this again to retry.")
+    print(f"  Nobody approved it in {wait_min:g} minutes." + ("" if auto else " Run this again to retry."))
     return None
 
 
@@ -331,10 +362,20 @@ def checked(w: dict) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Join this Remote Rx to a Lynx-Edge hub.")
-    ap.add_argument("hub", help="the hub's address, such as batc.org.uk or batc.org.uk:9930")
+    ap.add_argument("hub", nargs="?", default="",
+                    help="the hub's address, such as batc.org.uk or batc.org.uk:9930 (--auto: from the conf)")
+    ap.add_argument("--auto", action="store_true",
+                    help="unattended, by lynx-wifi when the hub has stopped taking this receiver:"
+                         " ask again with the details in the conf")
+    ap.add_argument("--wait", type=float, default=WAIT_MINUTES, help="minutes to wait for an answer")
     ap.add_argument("--conf", default=CONF)
     ap.add_argument("--no-restart", action="store_true", help="write the conf, don't restart lynx-slave")
     a = ap.parse_args()
+    lines, vals = read_conf(a.conf)
+    if a.auto and not a.hub:
+        a.hub = f"{vals.get('LYNX_HOST', '')}:{vals.get('HUB_CONTROL_PORT') or DEFAULT_CONTROL_PORT}"
+    if not a.hub:
+        ap.error("which hub? For example: batc.org.uk")
     host, _, p = a.hub.partition(":")
     port = int(p) if p else DEFAULT_CONTROL_PORT
     if not re.match(r"^[A-Za-z0-9.-]{1,100}$", host):
@@ -344,7 +385,6 @@ def main() -> int:
         print("Run it with sudo: it writes /etc/lynx-slave.conf", file=sys.stderr)
         return 2
 
-    lines, vals = read_conf(a.conf)
     if vals.get("LOCAL") == "yes":
         print("This is a local Remote Rx (LOCAL=yes): it feeds the Lynx on this box,"
               " not a hub.", file=sys.stderr)
@@ -357,7 +397,7 @@ def main() -> int:
         write_conf(a.conf, keep, backup=True)
         lines = keep
 
-    w = join(host, port, about_me(vals))
+    w = join(host, port, about_me(vals), vals.get("HUB_KEY", ""), a.auto, a.wait)
     if not w:
         return 1
     try:
@@ -366,6 +406,9 @@ def main() -> int:
         print(f"The hub's answer had a bad value ({e}); nothing changed.", file=sys.stderr)
         return 1
     new["LYNX_HOST"] = host
+    if a.auto and all(vals.get(k, "") == v for k, v in new.items() if k not in ("FREQ", "SR", "NAME", "LOCATOR", "SRT_LATENCY")):
+        print("  The hub's details are the ones this receiver has: nothing to change.")
+        return 0
     write_conf(a.conf, with_settings(lines, new), backup=not dropped)
     print(f"  Approved as {new['HUB_NAME']}: {a.conf} updated.")
     # Settings saved from an earlier repeater would win over the conf;

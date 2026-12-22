@@ -107,6 +107,7 @@ DEFAULT_SETTINGS_FILE = "/var/lib/lynx-slave/settings.json"
 # this file, readable by us and root only, and taken out of the saved
 # settings so no password sits in settings.json.
 WIFI_PENDING_FILE = "/var/lib/lynx-slave/wifi.json"
+REKEY_FILE = "/dev/shm/lynx-slave-rekey"
 
 
 def wifi_stream(key: str, nonce: bytes, n: int) -> bytes:
@@ -479,6 +480,14 @@ class SettingsReceiver(threading.Thread):
                     signed_by = k
                     break
             if st is None:
+                if data.startswith((SETTINGS_MAGIC + "\n").encode(), 0) or data.startswith(b"LYNXUPD1\n"):
+                    # Settings we can't check: the hub's page has a hub key we
+                    # don't. lynx-wifi asks to join again, which brings it.
+                    try:
+                        with open(REKEY_FILE, "w") as f:
+                            f.write(f"{time.time():.0f}\n")
+                    except OSError:
+                        pass
                 continue
             if st["v"] <= self.args.settings_version:
                 continue   # what we have, or older: a late or replayed packet

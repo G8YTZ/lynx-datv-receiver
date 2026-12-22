@@ -37,6 +37,24 @@ Under a managed receiver, **+ Wi-Fi network** adds a network name and password; 
 
 If it can't reach the hub for 3 minutes on Wi-Fi, `lynx-wifi` (a root timer the installer adds) tries the next known network in range, the one that last reached the hub first. A wrong password or a network with no internet therefore can't strand it.
 
+## No one-way streets
+
+Nothing done on the hub's page should need a visit to the receiver. A receiver that has had no SRT connection to the hub for about 2½ minutes, or gets settings it can't check, asks to join again by itself (`lynx-wifi`, every 10 minutes at most; see `journalctl -u lynx-rejoin`), signed with its hub key:
+
+| On the hub's page | What the receiver does |
+|---|---|
+| New passphrase, rename, new receivers' port | Refused, asks again with its hub key, is let back in by itself with the new details (about 3 min) |
+| New hub key | The old key stays accepted for this; it asks again and is given the new one |
+| Untick and re-tick *Manage it from here* | Re-ticking gives back the key it had |
+| Delete | Asks again, shows on the dashboard as the deleted receiver (its key is kept a year); Approve brings it back |
+| Wi-Fi: a wrong network, password or one with no internet | Back to the last network that reached the hub in about 3 min |
+| A wrong frequency or symbol rate | Still connected: set it back on the page |
+| Update | The updater's own checks; a version that won't start is rolled back |
+
+A receiver without a hub key (not managed from the page) asks again too, but waits for Approve.
+
+Still a visit: **changing the control port** (the receivers only know the old one; the page warns, and changing it back undoes it), the hub moving to another address, and an Update that starts but can't reach the hub.
+
 ## By hand, instead of joining
 
 The hub's page shows each managed receiver's settings under *Its settings by hand*: `LYNX_HOST`, `TRANSPORT="srt"`, `SRT_PORT`, `HUB_NAME`, `SRT_PASSPHRASE`, `HUB_CONTROL_PORT` and `HUB_KEY`. Put only `NAME="value"` lines in the conf; keep `KEY` as it is. Then restart lynx-slave as its own command, not in the file.
