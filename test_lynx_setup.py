@@ -97,7 +97,7 @@ done()
 '''
 
 
-GOOD, NEWER = (join_hub.read_join_code(join_hub.make_join_code("192.0.2.7", 9930, s * 12))[2]
+GOOD, NEWER = (join_hub.read_join_code(join_hub.make_join_code("1.2.3.4", 9930, s * 12))[2]
                for s in (b"a", b"b"))
 
 
@@ -130,7 +130,7 @@ class SetupTest(unittest.TestCase):
         self.set_code(GOOD)
         ls.STATE, ls.JOIN_STATE, lw.STATE = p("s.json"), p("j.json"), p("w.json")
         ls.BUSY = lw.SETUP_BUSY = p("run/busy")
-        lw.HUB_OK = p("hub-ok")
+        lw.HUB_OK, lw.HUB_SEEN = p("hub-ok"), p("hub-seen")
         lw.net_ready = lambda: (True, True)
         lw.hub_udp = lambda: False
         lw.internet_ok = self.internet
@@ -344,7 +344,7 @@ class SetupTest(unittest.TestCase):
 
     def test_a_changed_joining_code_brings_the_page_back(self):
         self.s.tick()
-        self.assertNotIn("Enigma code", self.ask()[2], "asked once, not every time")
+        self.assertNotIn("You were sent it", self.ask()[2], "asked once, not every time")
         self.ask("/join", form={"ssid": "Home: 2G", "psk": "correct horse"})
         self.s.tick()
         self.s.joiner.wrong_code = True
@@ -356,6 +356,74 @@ class SetupTest(unittest.TestCase):
         self.s.tick()
         self.assertEqual(self.world()["active"], "lynx-site-1")
         self.assertEqual(ls.join_code(), NEWER)
+
+    def test_a_hub_that_never_answers_brings_the_page_back(self):
+        self.set_up(ssid="Home: 2G", psk="correct horse")
+        self.s.tick()
+        def silence(secs):                      # as if it had asked for this long
+            self.s.joiner._quiet += secs
+            self.s.tick()
+        silence(ls.NO_HUB_SECS - 60)
+        self.assertFalse(self.s.ap_up)
+        with open(lw.HUB_SEEN, "w") as f:
+            f.write("1\n")
+        silence(ls.NO_HUB_SECS)
+        self.assertFalse(self.s.ap_up, "the hub had just answered")
+        silence(ls.NO_HUB_SECS + 1)
+        self.assertTrue(self.s.ap_up)
+        self.assertIn("hub hasn’t answered", self.ask()[2])
+        # Nobody comes: it goes back to asking, then the page again.
+        self.later(ls.HOLD_MAX_SECS)
+        n = len(self.asked)
+        self.s.tick()
+        self.s.tick()
+        self.assertFalse(self.s.ap_up)
+        self.assertGreater(len(self.asked), n)
+        silence(ls.NO_HUB_AGAIN_SECS + 1)
+        self.assertTrue(self.s.ap_up)
+        # Someone does, with a new code and no Wi-Fi password to type again.
+        self.ask("/join", form={"just_code": "1", "code": NEWER})
+        self.s.tick()
+        self.assertEqual((self.world()["active"], ls.join_code()), ("lynx-site-1", NEWER))
+        silence(ls.NO_HUB_AGAIN_SECS + 1)
+        self.assertFalse(self.s.ap_up, "a new code gets the full time")
+
+    def test_no_answer_over_a_cable(self):
+        self.world(wired=True)
+        self.s.tick()
+        self.s.tick()
+        self.s.joiner._quiet = ls.NO_HUB_SECS + 1
+        self.s.tick()
+        self.assertTrue(self.s.ap_up)
+        self.later(ls.HOLD_MAX_SECS)
+        self.s.tick()
+        self.assertFalse(self.s.ap_up, "asking again")
+
+    def test_a_refusal_is_an_answer(self):
+        j = ls.Joiner()
+        j.quiet()
+        j._quiet, j.refused = 9999, True
+        self.assertEqual(j.quiet(), 0)
+
+    def test_a_new_code_stops_the_old_request(self):
+        j = ls.Joiner()
+        j.proc = p = ls.subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"])
+        j.stop()
+        self.assertIsNotNone(p.poll())
+        self.assertIsNone(j.proc)
+
+    def test_a_code_with_a_private_address_is_refused(self):
+        self.s.tick()
+        for ip in ("10.0.3.1", "192.168.0.10", "172.17.0.2", "127.0.0.1", "100.64.0.1", "0.0.0.0", "224.0.0.1"):
+            r = self.ask("/join", form={"just_code": "1", "code": join_hub.make_join_code(ip, 9930, b"a" * 12)})
+            self.assertIn("private address", r[2], ip)
+        self.assertIsNone(self.s.request)
+
+    def test_the_code_can_be_changed_until_it_has_joined(self):
+        self.s.tick()
+        self.assertIn("Change the Enigma code", self.ask()[2])
+        ls.set_conf({"HUB_NAME": "rx-test"})
+        self.assertNotIn("Enigma code", self.ask()[2])
 
     def test_a_cable_and_no_code_still_has_a_way_in(self):
         os.remove(ls.JOIN_CODE)

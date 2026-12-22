@@ -28,6 +28,7 @@ On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and wa
 ## It never needs a visit
 
 - If no Wi-Fi it knows works for 2 minutes, or nothing has reached the internet for 10, the set-up page comes back by itself. While it is up, the known networks are tried again every 3 minutes, unless someone is using the page, so a slow router after a power cut mends itself.
+- If it is on the internet but the hub doesn't answer for 10 minutes, the set-up page comes back and says so, and the Enigma code can be changed there without typing the Wi-Fi password again. If nobody does, it goes on asking between pages. A code that carries a private address is refused on the page.
 - A wrong password typed on the page never replaces one that worked.
 - The set-up page can only be used from the receiver's own Wi-Fi. From the site's network there is a status page with nothing to press.
 - Refused on the hub's page: it asks again every hour.

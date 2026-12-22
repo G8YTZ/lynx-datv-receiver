@@ -15,8 +15,8 @@ On a card made by slave/card/build-card.sh this runs all the time, as root
    like any other Remote Rx.
 
 No one-way streets (Justin, 22 Dec 2026): step 1 isn't only for the first
-time. Whenever no known network works, the set-up page comes back by
-itself. While it is up the known networks are tried again every few
+time. Whenever no known network works, or the hub it was sent to never
+answers, the set-up page comes back by itself. While it is up the known networks are tried again every few
 minutes, because the usual cause is a router slower to start than the Pi.
 
 The Wi-Fi password goes into NetworkManager on this card and nowhere else:
@@ -33,6 +33,7 @@ Standard library only, NetworkManager only.
 import argparse
 import html
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -72,6 +73,8 @@ AP_RESCAN_SECS = 600      # the same with no known network: only to refresh the 
 HOLD_SECS = 300           # not while someone used the page this recently...
 HOLD_MAX_SECS = 1200      # ...but not put off for ever by a phone left on it
 REACH_SECS = 40           # joined: time to get to the internet
+NO_HUB_SECS = 600         # on the internet, asking, and the hub never answers: the page again...
+NO_HUB_AGAIN_SECS = 120   # ...and asking for this long between pages, until it does
 REFUSED_SECS = 3600       # refused on the hub's page: ask again after this
 
 lock = threading.Lock()
@@ -309,6 +312,7 @@ class Setup:
         self.net_checked = 0
         self.net_ok = False
         self.joiner = Joiner()
+        self.no_hub = False                     # the page came back because the hub never answered
         self.driver_at = 0                      # when to look for a Knucker next
 
     # -------------------------------------------------- its own Wi-Fi
@@ -346,6 +350,10 @@ class Setup:
         back? The page is away for some seconds, or up to a minute for each
         known network in range."""
         self.stop_ap()
+        if lynx_wifi.wired_up() and join_code() and wait_reaches(REACH_SECS):
+            self.message = None
+            self.done()
+            return True
         self.networks = scan() or self.networks
         profiles = known()
         here = {n["ssid"] for n in self.networks}
@@ -362,6 +370,8 @@ class Setup:
                 self.done()
                 return True
             log(f"'{profiles[n]['ssid']}': " + ("joined, but no internet" if ok else out))
+        if (self.message or {}).get("result") == "nohub":
+            self.message = None                 # not the trouble any more
         self.start_ap()
         return False
 
@@ -436,7 +446,8 @@ class Setup:
             if r:
                 if r["code"]:
                     keep_code(r["code"])
-                    self.joiner.wrong_code = False
+                    self.joiner.stop()          # it was asking with the old one
+                    self.no_hub = False
                 if r["about"]:
                     set_conf(r["about"])
                 if r["ssid"]:
@@ -469,6 +480,21 @@ class Setup:
                     self.networks = scan() or self.networks
                     self.start_ap()
                     return
+                quiet = self.joiner.quiet()
+                if self.joiner.heard:
+                    self.no_hub = False
+                elif quiet > (NO_HUB_AGAIN_SECS if self.no_hub else NO_HUB_SECS):
+                    # The code may carry an old address, or the hub may be
+                    # off: the page lets a person change the code, and the
+                    # receiver goes back to asking if nobody does.
+                    log("the hub doesn't answer: putting up the set-up page")
+                    self.no_hub = True
+                    self.joiner.stop()
+                    self.message = {"ssid": "", "result": "nohub"}
+                    busy(True)
+                    self.networks = scan() or self.networks
+                    self.start_ap()
+                    return
             if now > self.driver_at:
                 self.driver_at = now + (300 if knucker_driver() else 60)
             return
@@ -497,6 +523,38 @@ class Joiner:
         self.refused = False
         self.wrong_code = False
         self.again_at = 0
+        self._quiet, self._at, self._seen, self.heard = 0, None, None, False
+
+    def stop(self):
+        """Give up this request: the next one starts at once, with whatever
+        code there is by then."""
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc, self.code, self.again_at = None, "", 0
+        self.refused = self.wrong_code = False
+        self._quiet, self._at = 0, None
+
+    def quiet(self):
+        """How long it has been asking since the hub last answered. Counted
+        in time spent asking (this is called at every tick that asks), so
+        neither a router that was off nor the clock being set counts."""
+        now = time.monotonic()
+        try:
+            with open(lynx_wifi.HUB_SEEN) as f:   # join_hub.py notes every answer here
+                seen = f.read()
+        except OSError:
+            seen = ""
+        self.heard = self.refused or (self._seen is not None and seen != self._seen)
+        if self.heard:
+            self._quiet = 0
+        elif self._at is not None:
+            self._quiet += min(now - self._at, 60)
+        self._at, self._seen = now, seen
+        return self._quiet
 
     def keep_asking(self):
         if self.proc and self.proc.poll() is None:
@@ -544,6 +602,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 system-ui,-ap
 main{max-width:30rem;margin:0 auto;padding:1.25rem 1rem 3rem}
 h1{font-size:1.35rem;margin:0 0 .25rem}p{margin:.5rem 0}.dim{color:var(--dim);font-size:.92rem}
 fieldset,.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.25rem 1rem;margin:1rem 0}
+summary{padding:.6rem 0;font-weight:600}details .go{margin:.2rem 0 1rem}
 legend{font-weight:600;padding:0 .3rem}
 .net{display:flex;align-items:center;gap:.7rem;padding:.7rem 0;border-top:1px solid var(--line)}
 .net:first-of-type{border-top:0}.net input{width:1.25rem;height:1.25rem;margin:0;flex:none}
@@ -562,6 +621,8 @@ SAID = {
     "nojoin": "It couldn’t join <b>{}</b>. Try again, or move the receiver nearer the router.",
     "notfound": "It can’t find <b>{}</b>. Check the name. If it’s a 5 GHz network, use the router’s 2.4 GHz one.",
     "code": "It’s on the internet, but it needs the current Enigma code before it can go any further.",
+    "nohub": "It’s on the internet, but the hub hasn’t answered. The Enigma code may be an old one, or the hub "
+             "may be off for now. It keeps asking by itself every few minutes.",
     "nonet": "It joined <b>{}</b>, but there’s no internet there. Check the router, or choose another Wi-Fi.",
 }
 
@@ -603,6 +664,13 @@ def setup_page(s, error="", old=None):
 <h1>Enigma code needed</h1><p class="dim">{e(s.ap_ssid)}</p>{top}
 <form method="post" action="/join"><input type="hidden" name="just_code" value="1">{code}
 <button class="go">Try again</button></form>""")
+    change = ""
+    if not ask and not vals.get("HUB_NAME"):    # waiting to join: a code that leads nowhere can be replaced
+        change = f"""
+<details class="box"{" open" if (s.message or {}).get("result") == "nohub" else ""}><summary>Change the Enigma code</summary>
+<form method="post" action="/join"><input type="hidden" name="just_code" value="1">
+<label class="f">New Enigma code<input name="code" maxlength="200" autocomplete="off" autocapitalize="characters" autocorrect="off" placeholder="7 groups of 5 letters" required></label>
+<button class="go">Use this code</button></form></details>"""
     pick = old.get("ssid") or (s.message or {}).get("ssid")
     rows, seen = "", False
     for n in s.networks[:20]:
@@ -619,7 +687,7 @@ def setup_page(s, error="", old=None):
              f'<label class="f" id="on">Its name<input name="other" maxlength="32" autocapitalize="none" '
              f'autocorrect="off" value="{e(other, True)}"></label>')
     return page("Set up this receiver", f"""
-<h1>Set up this receiver</h1><p class="dim">{e(s.ap_ssid)}</p>{top}
+<h1>Set up this receiver</h1><p class="dim">{e(s.ap_ssid)}</p>{top}{change}
 <form method="post" action="/join">{code}
 <fieldset><legend>Your Wi-Fi</legend>{rows}</fieldset>
 <div class="box"><div class="pw"><label class="f">Wi-Fi password
@@ -647,6 +715,7 @@ def joining_page(s, ssid):
 <p>This set-up Wi-Fi, <b>{e(s.ap_ssid)}</b>, now switches off, so your phone goes back to its usual Wi-Fi.</p>
 <div class="box"><p><b>If it stays off, you’re done.</b> The receiver is asking the hub to let it in, and you can leave it switched on.</p></div>
 <div class="box"><p><b>If {e(s.ap_ssid)} comes back within 3 minutes,</b> join it again. The page will say what went wrong.</p></div>
+<p class="dim">It also comes back if the hub doesn’t answer for 10 minutes.</p>
 <p class="dim">To see how it’s getting on, use a phone on {e(ssid)} and open http://{e(s.name)}.local</p>""")
 
 
@@ -664,6 +733,9 @@ def status_page(s):
                 f'<p class="dim">The hub’s page shows the same code beside {e(s.name)}.</p>')
     else:
         body = "<p>It’s on the internet and calling the hub.</p>"
+        if s.joiner._quiet > 60:
+            body += (f"<p>The hub hasn’t answered yet. If it stays silent, the set-up Wi-Fi {e(s.ap_ssid)} "
+                     "comes back, and the Enigma code can be changed there.</p>")
     return page(s.name, f'<h1>{e(s.name)}</h1><div class="box">{body}</div>', refresh=10)
 
 
@@ -676,6 +748,10 @@ def checked_form(f):
             host, port, code = join_hub.read_join_code(get("code"))
         except ValueError:
             raise ValueError("That Enigma code isn’t right. Check it against the one you were sent.") from None
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global or ip.is_multicast or not port:
+            raise ValueError("That Enigma code was made with a private address in it, so no receiver can reach "
+                             "the hub with it. Ask whoever sent it for a new one.")
         hub = {"LYNX_HOST": host, "HUB_CONTROL_PORT": str(port)}     # so reaches() can ask it
     elif not join_code():
         raise ValueError("Type the Enigma code you were sent.")
