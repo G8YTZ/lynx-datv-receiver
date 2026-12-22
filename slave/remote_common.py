@@ -144,8 +144,10 @@ def wifi_line(path: str = "/dev/shm/lynx-wifi-status"):
     """"WIFI <version> <network now> <known networks> <preferred> <in range>
     <proven> <kept>", names %-encoded, "-" for none, lists comma separated:
     in range as name:dBm, proven as name:seconds (its longest unbroken run
-    reaching the hub), kept: networks it refused to remove. Known networks
-    only. What lynx-wifi last found."""
+    reaching the hub), kept: networks it refused to remove; then <auth>
+    as name:ok|failed (whether the saved password has worked) and <tests>
+    as name:hub|nohub|password|nojoin, the last Test's result. Known
+    networks only. What lynx-wifi last found."""
     try:
         with open(path) as f:
             s = json.load(f)
@@ -157,7 +159,9 @@ def wifi_line(path: str = "/dev/shm/lynx-wifi-status"):
         s.get("v") or "-", q(s.get("now")), ",".join(q(h) for h in s.get("have", [])[:10]) or "-",
         q(s.get("pref")), ",".join(f"{q(k)}:{int(v)}" for k, v in list(seen.items())[:10]) or "-") + " {} {}".format(
         ",".join(f"{q(k)}:{int(v)}" for k, v in list((s.get("proven") or {}).items())[:10]) or "-",
-        ",".join(q(k) for k in (s.get("refused") or [])[:8]) or "-")
+        ",".join(q(k) for k in (s.get("refused") or [])[:8]) or "-") + " {} {}".format(
+        ",".join(f"{q(k)}:{v}" for k, v in list((s.get("auth") or {}).items())[:10]) or "-",
+        ",".join(f"{q(k)}:{v}" for k, v in list((s.get("tests") or {}).items())[:10]) or "-")
 
 
 def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
@@ -167,7 +171,9 @@ def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
     use = st.pop("wifi_use", None)
     pref = st.pop("wifi_pref", None)
     remove = st.pop("wifi_remove", None)
-    if not isinstance(wifi, list) and not isinstance(use, dict) and not isinstance(pref, str):
+    test = st.pop("wifi_test", None)
+    if not isinstance(wifi, list) and not isinstance(use, dict) and not isinstance(pref, str) \
+            and not isinstance(test, dict):
         return None
     nets = [] if isinstance(wifi, list) else None
     for w in (wifi or [])[:8]:
@@ -188,7 +194,9 @@ def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
                    "use": {"ssid": str(use.get("ssid", ""))[:32], "at": int(use.get("at", 0) or 0)}
                    if isinstance(use, dict) else None,
                    "pref": pref[:32] if isinstance(pref, str) else None,
-                   "remove": [str(r)[:32] for r in remove[:8]] if isinstance(remove, list) else []}, f)
+                   "remove": [str(r)[:32] for r in remove[:8]] if isinstance(remove, list) else [],
+                   "test": {"ssid": str(test.get("ssid", ""))[:32], "at": int(test.get("at", 0) or 0)}
+                   if isinstance(test, dict) else None}, f)
     os.replace(tmp, path)
     return len(nets or [])
 

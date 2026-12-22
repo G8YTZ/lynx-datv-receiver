@@ -129,6 +129,9 @@ def apply_pending(st):
     use = want.get("use") or {}
     if use.get("ssid") and int(use.get("at", 0) or 0) > int(st.get("used_at", 0) or 0):
         st["use"] = use                 # switched to below, once the profiles are in
+    t = want.get("test") or {}
+    if t.get("ssid") and int(t.get("at", 0) or 0) > int(st.get("tested_at", 0) or 0):
+        st["test"] = t
     if want.get("networks") is None:
         os.remove(PENDING)
         asked = set(want.get("remove") or [])
@@ -161,6 +164,16 @@ def apply_pending(st):
             log(f"network {i}: '{n['ssid']}' set")
         except RuntimeError as e:
             log(f"network {i}: '{n['ssid']}' not set: {e}")
+    # A new password: nothing is known about it yet.
+    import hashlib
+    hashes = st.setdefault("psk_hash", {})
+    for n in nets:
+        h = hashlib.sha256(("lynx-psk\n" + n.get("psk", "")).encode()).hexdigest()[:16]
+        if hashes.get(n["ssid"]) not in (None, h):
+            for k in ("auth", "proven", "tests"):
+                st.get(k, {}).pop(n["ssid"], None)
+            log(f"'{n['ssid']}' has a new password: not tested yet")
+        hashes[n["ssid"]] = h
     wanted = {n["ssid"] for n in nets}
     asked = set(want.get("remove") or [])
     going = [n for n in have if (n.startswith(PREFIX) and have[n]["ssid"] not in wanted)
@@ -201,6 +214,62 @@ def set_preferred(st, ssid, force=False):
     st["pref_raised"] = raised
 
 
+def join(st, name, ssid):
+    """nmcli connection up, noting whether the saved password worked:
+    st["auth"][ssid] is "ok" once joined, "failed" when refused for its
+    password (NetworkManager asks for secrets it doesn't have)."""
+    r = subprocess.run(["nmcli", "connection", "up", name], capture_output=True, text=True, timeout=90)
+    auth = st.setdefault("auth", {})
+    out = (r.stderr or r.stdout).strip()
+    if r.returncode == 0:
+        auth[ssid] = "ok"
+    elif re.search(r"secrets were required|802-1x|supplicant|wrong.*(key|password)|psk", out, re.I):
+        auth[ssid] = "failed"
+    return r.returncode == 0, out
+
+
+def test_network(st):
+    """Test from the page: join the network, see whether the hub is reached
+    from it, then go back to the one we were on. The picture drops while it
+    runs (about two minutes at most)."""
+    t = st.pop("test", None)
+    if not t:
+        return
+    st["tested_at"] = int(t.get("at", 0) or 0)
+    profiles = wifi_profiles()
+    name = next((n for n in sorted(profiles, key=lambda n: (not n.startswith(PREFIX), n))
+                 if profiles[n]["ssid"] == t["ssid"]), None)
+    cur = active_wifi()
+    tests = st.setdefault("tests", {})
+    if not name:
+        tests[t["ssid"]] = "missing"
+        return
+    if name == cur:
+        tests[t["ssid"]] = "hub" if now_ok() else "nohub"
+        return
+    log(f"testing '{t['ssid']}' as asked: back to '{profiles.get(cur, {}).get('ssid')}' afterwards")
+    start = time.time()
+    ok, out = join(st, name, t["ssid"])
+    if not ok:
+        tests[t["ssid"]] = "password" if st["auth"].get(t["ssid"]) == "failed" else "nojoin"
+        log(f"test: '{t['ssid']}' didn't join: {out}")
+    else:
+        result = "nohub"
+        while time.time() - start < 120:
+            try:
+                if os.path.getmtime(HUB_OK) > start or os.path.getmtime(HUB_SEEN) > start:
+                    result = "hub"
+                    break
+            except OSError:
+                pass
+            time.sleep(5)
+        tests[t["ssid"]] = result
+        log(f"test: '{t['ssid']}' joined; {'reached' if result == 'hub' else 'did not reach'} the hub")
+    if cur:
+        join(st, cur, profiles[cur]["ssid"])
+        st["switched_at"] = time.time()
+
+
 def use_now(st):
     """Switch to the network the hub's page asked for, once. If it doesn't
     reach the hub, rescue() brings it back to the last good one."""
@@ -221,9 +290,9 @@ def use_now(st):
         st["last_good"] = cur
     st["switched_at"], st["tried"], st["trial"] = time.time(), [name], name
     log(f"switching to '{use['ssid']}' as asked; back to '{st.get('last_good')}' if it can't reach the hub")
-    r = subprocess.run(["nmcli", "connection", "up", name], capture_output=True, text=True, timeout=90)
-    if r.returncode:
-        log(f"'{use['ssid']}' didn't connect: {(r.stderr or r.stdout).strip()}")
+    ok, out = join(st, name, use["ssid"])
+    if not ok:
+        log(f"'{use['ssid']}' didn't connect: {out}")
         if st.get("last_good"):
             subprocess.run(["nmcli", "connection", "up", st["last_good"]], capture_output=True, timeout=90)
 
@@ -275,6 +344,8 @@ def track_proven(st):
     cur = active_wifi()
     ssid = wifi_profiles().get(cur, {}).get("ssid") if cur else None
     run = st.get("run") or {}
+    if ssid:
+        st.setdefault("auth", {})[ssid] = "ok"   # it's on it: the saved password works
     if ssid and now_ok():
         if run.get("ssid") != ssid:
             run = {"ssid": ssid, "since": now}
@@ -346,9 +417,9 @@ def rescue(st):
     log(f"no hub for {quiet:.0f}s on '{cur or 'no Wi-Fi'}': trying '{nxt}' ({profiles[nxt]['ssid']})")
     st["tried"] = tried + [nxt]
     st["switched_at"] = now
-    r = subprocess.run(["nmcli", "connection", "up", nxt], capture_output=True, text=True, timeout=90)
-    if r.returncode:
-        log(f"'{nxt}' didn't connect: {(r.stderr or r.stdout).strip()}")
+    ok, out = join(st, nxt, profiles[nxt]["ssid"])
+    if not ok:
+        log(f"'{nxt}' didn't connect: {out}")
 
 
 def main():
@@ -363,6 +434,7 @@ def main():
         track_proven(st)
         apply_pending(st)
         use_now(st)
+        test_network(st)
         rescue(st)
         write_status(st)
     next_hub_address(st)
@@ -399,6 +471,8 @@ def write_status(st):
     out = {"seen": {s: memo[s][0] for s in have if s in memo},
            "proven": {s: int(proven[s]) for s in have if s in proven},
            "refused": st.get("refused") or [],
+           "auth": {s: st.get("auth", {})[s] for s in have if s in st.get("auth", {})},
+           "tests": {s: st.get("tests", {})[s] for s in have if s in st.get("tests", {})},
            "v": st.get("version"), "pref": st.get("pref") or None, "now": profiles.get(cur, {}).get("ssid") if cur else None, "have": have}
     tmp = STATUS + ".tmp"
     with open(tmp, "w") as f:
