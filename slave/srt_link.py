@@ -150,6 +150,10 @@ HUB_OK_FILE = "/dev/shm/lynx-slave-hub-ok"
 # the network is fine, so lynx-wifi asks to join again rather than moving
 # to another network.
 HUB_SEEN_FILE = "/dev/shm/lynx-slave-hub-seen"
+# Touched at each fresh SRT connection. After a change of Wi-Fi the old
+# connection can still read as up for a few seconds, so lynx-wifi asks for a
+# connection made since the change before it calls a network good.
+HUB_CONNECT_FILE = "/dev/shm/lynx-slave-hub-connect"
 
 
 def mark_seen():
@@ -218,6 +222,12 @@ class SrtSender(threading.Thread):
                         mark_seen()
                     if "connected" in low and "disconnected" not in low:
                         self.connected = True
+                        for f in (HUB_CONNECT_FILE, HUB_OK_FILE):
+                            try:
+                                with open(f, "w") as fh:
+                                    fh.write(f"{time.time():.0f}\n")
+                            except OSError:
+                                pass
                     if "disconnected" in low:
                         self.connected = False
                         print("[srt] receiver went away - calling again",

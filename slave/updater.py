@@ -288,6 +288,23 @@ def perform_update(slave_dir, repo, ref, state_path, log=print):
     return True, f"updated to {target[:7]}", True
 
 
+LAST_FILE = "/var/lib/lynx-slave/update-last.json"
+
+
+def note_result(result, msg, path=None):
+    """The last Update's outcome, for the heartbeat ("UPD" line): the hub's
+    page shows it, so nobody has to read the journal to know (22 Dec 2026)."""
+    try:
+        save_state(path or LAST_FILE, {"at": int(time.time()), "result": result, "msg": str(msg)[:160]})
+    except OSError:
+        pass
+
+
+def last_result(path=None):
+    st = load_state(path or LAST_FILE)
+    return st if st.get("result") else None
+
+
 def startup_check(repo, state_path, log=print):
     """Called at every start. Returns (rolled_back, message or None).
 
@@ -312,7 +329,10 @@ def startup_check(repo, state_path, log=print):
         clear_state(state_path)
         if not ok:
             log(f"[update] COULD NOT RESTORE {str(prev)[:7]}: {out}")
+            note_result("failed", f"{str(new)[:7]} failed and restoring {str(prev)[:7]} failed too: {out}")
             return False, f"rollback failed: {out}"
+        why = st.get("why") or f"it didn't stay up ({attempts - 1} starts)"
+        note_result("back", f"{str(new)[:7]} went back to {str(prev)[:7]}: {why}")
         return True, f"rolled back to {str(prev)[:7]}"
 
     save_state(state_path, st)
@@ -358,6 +378,7 @@ def confirm_after(state_path, secs=UPDATE_CONFIRM_SECS, log=print,
             if time.time() > hub_by:
                 # Give up at once: the next start restores the previous commit.
                 st["attempts"] = UPDATE_MAX_ATTEMPTS
+                st["why"] = f"its SRT didn't connect to the hub within {UPDATE_HUB_SECS / 60:.0f} minutes"
                 save_state(state_path, st)
                 log(f"[update] {str(st.get('new'))[:7]} hasn't reached the hub in "
                     f"{UPDATE_HUB_SECS:.0f}s: going back to {str(st.get('prev'))[:7]}")
@@ -367,5 +388,6 @@ def confirm_after(state_path, secs=UPDATE_CONFIRM_SECS, log=print,
                 return
             time.sleep(5.0)
     clear_state(state_path)
+    note_result("ok", f"running {str(st.get('new'))[:7]} (was {str(st.get('prev'))[:7]}), confirmed")
     log(f"[update] {str(st.get('new'))[:7]} confirmed after "
         f"{secs:.0f}s: no longer on probation")

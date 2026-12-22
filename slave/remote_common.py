@@ -161,7 +161,28 @@ def wifi_line(path: str = "/dev/shm/lynx-wifi-status"):
         ",".join(f"{q(k)}:{int(v)}" for k, v in list((s.get("proven") or {}).items())[:10]) or "-",
         ",".join(q(k) for k in (s.get("refused") or [])[:8]) or "-") + " {} {}".format(
         ",".join(f"{q(k)}:{v}" for k, v in list((s.get("auth") or {}).items())[:10]) or "-",
-        ",".join(f"{q(k)}:{v}" for k, v in list((s.get("tests") or {}).items())[:10]) or "-")
+        ",".join(f"{q(k)}:{v}" for k, v in list((s.get("tests") or {}).items())[:10]) or "-") + " " + last_field(s.get("last"))
+
+
+def last_field(last) -> str:
+    """The last thing asked of the Wi-Fi, and how it ended:
+    what:ssid:result:unixtime[:other ssid], each %-encoded; "-" for none."""
+    if not isinstance(last, dict) or not last.get("what"):
+        return "-"
+    q = lambda t: quote(str(t), safe="")
+    f = [q(last["what"]), q(last.get("ssid", "")), q(last.get("result", "")), str(int(last.get("at") or 0))]
+    if last.get("other"):
+        f.append(q(last["other"]))
+    return ":".join(f)
+
+
+def update_line():
+    """"UPD <unix time> <ok|refused|back|failed> <message %-encoded>": how the
+    last Update went, so the hub's page can say without the journal."""
+    st = updater.last_result()
+    if not st:
+        return None
+    return f"UPD {int(st.get('at') or 0)} {st['result']} {quote(str(st.get('msg', ''))[:100], safe="()'.,") or '-'}"
 
 
 def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
@@ -435,6 +456,9 @@ class StatusSender(threading.Thread):
             wifi = wifi_line()
             if wifi:
                 payload += "\n" + wifi
+            upd = update_line()
+            if upd:
+                payload += "\n" + upd
             try:
                 sock.sendto((status_head + payload + "\n").encode(), status_to)
                 self.sent += 1
@@ -493,6 +517,10 @@ class SettingsReceiver(threading.Thread):
             self.args.slave_dir, self.args.slave_dir, cmd["ref"],
             self.args.update_file)
         print(f"[update] {msg}")
+        if not ok:
+            updater.note_result("refused", msg)
+        elif not restart:
+            updater.note_result("ok", msg)
         if ok and restart:
             self.on_new()
 

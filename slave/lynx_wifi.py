@@ -35,6 +35,7 @@ PENDING = "/var/lib/lynx-slave/wifi.json"
 STATE = "/var/lib/lynx-wifi/state.json"
 HUB_OK = "/dev/shm/lynx-slave-hub-ok"
 HUB_SEEN = "/dev/shm/lynx-slave-hub-seen"  # the hub answered, though it refused us
+HUB_CONNECT = "/dev/shm/lynx-slave-hub-connect"   # touched at each fresh SRT connection
 STATUS = "/dev/shm/lynx-wifi-status"      # for the heartbeat: what the hub's page shows
 PREFIX = "lynx-wifi-"
 RESCUE_AFTER = 180          # seconds without the hub before trying another network
@@ -228,6 +229,32 @@ def join(st, name, ssid):
     return r.returncode == 0, out
 
 
+def reached_since(t):
+    """Has the hub been reached since time t, on the network we're on now?
+    A fresh SRT connection, or the hub answering at all. Not merely the "ok"
+    file: after a change of Wi-Fi the old connection reads as up for a few
+    seconds, which once passed a network that couldn't reach the hub."""
+    for f in (HUB_CONNECT, HUB_SEEN):
+        try:
+            if os.path.getmtime(f) > t:
+                return True
+        except OSError:
+            pass
+    if not os.path.exists(HUB_CONNECT):          # a receiver not restarted since its update
+        try:
+            return os.path.getmtime(HUB_OK) > t + 20
+        except OSError:
+            pass
+    return False
+
+
+def note(st, what, ssid, result, other=None):
+    """The last thing asked of the Wi-Fi and how it ended, for the hub's page."""
+    st["last"] = {"what": what, "ssid": ssid, "result": result, "at": int(time.time()),
+                  **({"other": other} if other else {})}
+    log(f"{what} '{ssid}': {result}" + (f" ({other})" if other else ""))
+
+
 def test_network(st):
     """Test from the page: join the network, see whether the hub is reached
     from it, then go back to the one we were on. The picture drops while it
@@ -243,10 +270,14 @@ def test_network(st):
     tests = st.setdefault("tests", {})
     if not name:
         tests[t["ssid"]] = "missing"
+        note(st, "test", t["ssid"], "missing")
         return
     if name == cur:
         tests[t["ssid"]] = "hub" if now_ok() else "nohub"
+        note(st, "test", t["ssid"], tests[t["ssid"]])
         return
+    note(st, "test", t["ssid"], "running")
+    write_status(st)
     log(f"testing '{t['ssid']}' as asked: back to '{profiles.get(cur, {}).get('ssid')}' afterwards")
     start = time.time()
     ok, out = join(st, name, t["ssid"])
@@ -256,18 +287,18 @@ def test_network(st):
     else:
         result = "nohub"
         while time.time() - start < 120:
-            try:
-                if os.path.getmtime(HUB_OK) > start or os.path.getmtime(HUB_SEEN) > start:
-                    result = "hub"
-                    break
-            except OSError:
-                pass
+            if reached_since(start):
+                result = "hub"
+                break
             time.sleep(5)
         tests[t["ssid"]] = result
         log(f"test: '{t['ssid']}' joined; {'reached' if result == 'hub' else 'did not reach'} the hub")
+    back = ""
     if cur:
-        join(st, cur, profiles[cur]["ssid"])
+        ok_back, out = join(st, cur, profiles[cur]["ssid"])
         st["switched_at"] = time.time()
+        back = profiles[cur]["ssid"] if ok_back else f"couldn't rejoin {profiles[cur]['ssid']}: {out[:60]}"
+    note(st, "test", t["ssid"], tests[t["ssid"]], back)
 
 
 def use_now(st):
@@ -281,10 +312,11 @@ def use_now(st):
     name = next((n for n in sorted(profiles, key=lambda n: (not n.startswith(PREFIX), n))
                  if profiles[n]["ssid"] == use["ssid"]), None)
     if not name:
-        log(f"asked to use '{use['ssid']}': no such network here")
+        note(st, "use", use["ssid"], "missing")
         return
     cur = active_wifi()
     if cur == name:
+        note(st, "use", use["ssid"], "hub" if now_ok() else "joined")
         return
     if cur and now_ok():
         st["last_good"] = cur
@@ -293,8 +325,14 @@ def use_now(st):
     ok, out = join(st, name, use["ssid"])
     if not ok:
         log(f"'{use['ssid']}' didn't connect: {out}")
+        st.pop("trial", None)
+        back = None
         if st.get("last_good"):
             subprocess.run(["nmcli", "connection", "up", st["last_good"]], capture_output=True, timeout=90)
+            back = profiles.get(st["last_good"], {}).get("ssid")
+        note(st, "use", use["ssid"], "password" if st["auth"].get(use["ssid"]) == "failed" else "nojoin", back)
+    else:
+        note(st, "use", use["ssid"], "joined")
 
 
 PROVEN_S = 3600            # a network must have reached the hub this long, unbroken, to be relied on
@@ -383,6 +421,13 @@ def rescue(st):
         except OSError:
             pass
     cur = active_wifi()
+    trial = st.get("trial") and st.get("trial") == cur
+    if trial and reached_since(st.get("switched_at", 0)):
+        last = st.get("last") or {}
+        if last.get("what") == "use" and last.get("result") == "joined":
+            note(st, "use", last.get("ssid"), "hub")
+    elif trial:
+        ok_at = 0                       # the old connection's "ok" doesn't count for it
     if now - ok_at < 60:
         if cur and st.get("last_good") != cur:
             st["last_good"] = cur
@@ -417,9 +462,15 @@ def rescue(st):
     log(f"no hub for {quiet:.0f}s on '{cur or 'no Wi-Fi'}': trying '{nxt}' ({profiles[nxt]['ssid']})")
     st["tried"] = tried + [nxt]
     st["switched_at"] = now
+    was = profiles.get(cur, {}).get("ssid") if cur else None
     ok, out = join(st, nxt, profiles[nxt]["ssid"])
     if not ok:
         log(f"'{nxt}' didn't connect: {out}")
+    elif trial:
+        st.pop("trial", None)
+        note(st, "use", was, "back", profiles[nxt]["ssid"])
+    else:
+        note(st, "moved", profiles[nxt]["ssid"], "nohub", was)
 
 
 def main():
@@ -473,6 +524,7 @@ def write_status(st):
            "refused": st.get("refused") or [],
            "auth": {s: st.get("auth", {})[s] for s in have if s in st.get("auth", {})},
            "tests": {s: st.get("tests", {})[s] for s in have if s in st.get("tests", {})},
+           "last": st.get("last"),
            "v": st.get("version"), "pref": st.get("pref") or None, "now": profiles.get(cur, {}).get("ssid") if cur else None, "have": have}
     tmp = STATUS + ".tmp"
     with open(tmp, "w") as f:
