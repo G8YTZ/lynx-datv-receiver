@@ -15,6 +15,8 @@ Raspberry Pi Imager: **Device** Raspberry Pi Zero 2 W, **Operating system** *Use
 
 **The Enigma code** is the hub's joining code. The hub only lists receivers that know its members' joining code, which also tells the receiver which hub to call. It is sent to members separately and isn't in the image. If the code has changed by the time the receiver asks, the set-up Wi-Fi comes back and asks for the new one.
 
+The code only controls who may add a receiver to the hub. The transmission itself is never encrypted: it stays in clear on the air, for anyone to receive.
+
 On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and waits until someone presses Approve. It stays the same request, with the same code, if it is switched off and on. The code is also shown at `http://lynx-rx-ab12.local` from the site's own network.
 
 | The Pi's green light | |
