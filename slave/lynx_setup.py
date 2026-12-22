@@ -38,6 +38,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -47,6 +48,8 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True     # runs as root, in a checkout that must stay the user's (see updater.py)
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 import join_hub                                                 # noqa: E402
 import lynx_wifi                                                # noqa: E402
 
@@ -151,6 +154,11 @@ def first_start():
         log(f"this receiver is {want}")
     if not lynx_wifi.conf_value("KEY"):
         set_conf({"KEY": secrets.token_hex(16)})
+    # An earlier version of this left root's files where the user's updater
+    # writes, which stopped every Update.
+    cache = os.path.join(HERE, "__pycache__")
+    if os.path.isdir(cache) and os.stat(cache).st_uid != os.stat(HERE).st_uid:
+        shutil.rmtree(cache, ignore_errors=True)
     ssh_key()
     # Raspberry Pi OS keeps Wi-Fi blocked until a country is set; the card's
     # cmdline.txt sets one.
@@ -496,7 +504,8 @@ class Setup:
                     self.start_ap()
                     return
             if now > self.driver_at:
-                self.driver_at = now + (300 if knucker_driver() else 60)
+                self.driver_at = now + 60
+                knucker_driver()
             return
         self.net_ok = self.net_ok and up
         if self.down_since is None:

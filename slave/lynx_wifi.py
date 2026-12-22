@@ -30,6 +30,8 @@ import subprocess
 import sys
 import time
 
+sys.dont_write_bytecode = True     # runs as root, in a checkout that must stay the user's (see updater.py)
+
 CONF = "/etc/lynx-slave.conf"
 PENDING = "/var/lib/lynx-slave/wifi.json"
 STATE = "/var/lib/lynx-wifi/state.json"
@@ -627,28 +629,7 @@ def rescue(st):
         note(st, "moved", profiles[nxt]["ssid"], "nohub", was, why, detail)
 
 
-def give_back_cache():
-    """One-off repair, 22 Dec 2026: on the first plug-and-play cards root owns
-    slave/__pycache__, so the updater (user pi) can't write there and every
-    Update is refused. Handed over rather than removed: this card's
-    lynx_setup.py would only make it again, as root."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    cache = os.path.join(here, "__pycache__")
-    try:
-        own = os.lstat(here)
-        if os.path.islink(cache) or os.lstat(cache).st_uid == own.st_uid:
-            return
-        for n in os.listdir(cache):
-            os.lchown(os.path.join(cache, n), own.st_uid, own.st_gid)
-        os.lchown(cache, own.st_uid, own.st_gid)
-        log("slave/__pycache__ handed to the receiver's user: Updates work again")
-    except OSError as e:
-        log(f"slave/__pycache__: {e}")
-
-
 def main():
-    give_back_cache()
-    os.sync()       # git doesn't: a power cut now must not leave half-written files
     if not conf_value("HUB_NAME"):
         return 0                        # not through a hub: nothing to watch
     try:
