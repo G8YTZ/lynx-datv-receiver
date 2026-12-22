@@ -132,7 +132,8 @@ def main():
         "           fitted, but the longmynd that can drive one is not\n"
         "           installed. Build it with:\n"
         "             ~/lynx-datv-receiver/slave/install.sh --picotuner\n"
-        f"  status : UDP port {args.status_port}, every {args.interval}s\n"
+        + (f"  status : hub control port {args.hub_control_port} as {args.hub_name}, every {args.interval}s\n"
+           if args.hub_name else f"  status : UDP port {args.status_port}, every {args.interval}s\n") +
         f"  name   : {args.name or '(not set - the repeater will show a generic label)'}\n"
         f"  version: {args.version_commit} on {args.version_branch}\n"
         "  this card stays visible and UPDATABLE, so the fix can arrive\n"

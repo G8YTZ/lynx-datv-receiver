@@ -501,8 +501,12 @@ def main():
         print(f"  video  : SRT to port {args.srt_port}, latency {args.srt_latency} ms")
     else:
         print(f"  video  : UDP port {args.video_port}")
-    print(f"  status : UDP port {args.status_port}, every {args.interval}s")
-    print(f"  quality: UDP port {args.quality_port}")
+    if args.hub_name:
+        print(f"  status : hub control port {args.hub_control_port} as {args.hub_name}, "
+              f"every {args.interval}s (quality too)")
+    else:
+        print(f"  status : UDP port {args.status_port}, every {args.interval}s")
+        print(f"  quality: UDP port {args.quality_port}")
     print(f"  name   : {args.name or '(not set - repeater will show a generic label)'}")
     print(f"  version: {args.version_commit} on {args.version_branch}")
     print(f"  config : " + (f"remote, settings version {args.settings_version}"

@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import re
 import time
 from urllib.parse import quote
 
@@ -49,6 +50,8 @@ ALIGNED_LOCAL_PORT = 15999
 SRT_PORT_OFFSET = 50
 
 RESTART_DELAY_SECS = 2.0
+
+PASSPHRASE_RE = re.compile(r"(passphrase=)[^&\s'\"]+")
 
 
 class TsAligner:
@@ -170,7 +173,9 @@ class SrtSender(threading.Thread):
                                              stderr=subprocess.STDOUT,
                                              text=True, bufsize=1)
                 for line in self.proc.stdout:
-                    line = line.rstrip()
+                    # srt-live-transmit prints the whole URL ("Media path:"),
+                    # passphrase and all: never let that reach the journal.
+                    line = PASSPHRASE_RE.sub(r"\1***", line.rstrip())
                     if line:
                         print(line, flush=True)
                     # srt-live-transmit does not call again once the far end
