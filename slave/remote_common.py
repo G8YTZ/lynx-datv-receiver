@@ -208,8 +208,12 @@ def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
                 psk = bytes(a ^ b for a, b in zip(ct, wifi_stream(key, nonce, len(ct)))).decode()
         except (KeyError, TypeError, ValueError, UnicodeDecodeError):
             continue
-        if ssid and (psk == "" or 8 <= len(psk) <= 63):
+        # A password only when one was just typed on the hub's page (the hub
+        # keeps none); "open" for a network without one; neither: keep ours.
+        if ssid and psk and 8 <= len(psk) <= 63:
             nets.append({"ssid": ssid, "psk": psk})
+        elif ssid and not psk:
+            nets.append({"ssid": ssid, **({"open": True} if w.get("open") else {})})
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
@@ -417,7 +421,9 @@ class StatusSender(threading.Thread):
         # "VER <commit> <branch>": what code this Remote Rx is running,
         # so the repeater can say whether it is behind. Fixed two
         # fields, "-" when unknown, so the parser never has to guess.
-        ver_line = f"VER {self.args.version_commit} {self.args.version_branch}"
+        # Then what this version can do that a hub needs to know: "wk", a
+        # Wi-Fi network sent without its password keeps the one it has.
+        ver_line = f"VER {self.args.version_commit} {self.args.version_branch} wk"
         # "TUN <kind>": which tuner this is, so the repeater can show the
         # fields that tuner actually measures rather than a Minitiouner's
         # labels with gaps in them. One token, no spaces. An older Remote

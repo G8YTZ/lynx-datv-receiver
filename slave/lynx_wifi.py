@@ -172,9 +172,15 @@ def apply_pending(st):
         sec = (["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", n["psk"]] if n.get("psk") else [])
         common = ["802-11-wireless.ssid", n["ssid"], "connection.autoconnect", "yes",
                   "connection.autoconnect-priority", str(50 - i)]
+        # The hub keeps no passwords: one comes only when just typed there.
+        # Without one, and not marked open, the password we have stays.
+        keep = not n.get("psk") and not n.get("open")
+        if keep and name not in have:
+            log(f"network {i}: '{n['ssid']}' came without its password: type it again on the hub's page")
+            continue
         try:
             if name in have:
-                if not n.get("psk"):
+                if n.get("open"):
                     nmcli("connection", "modify", name, "remove", "802-11-wireless-security", check=False)
                 nmcli("connection", "modify", name, *common, *sec, check=True)
             else:
@@ -187,6 +193,8 @@ def apply_pending(st):
     import hashlib
     hashes = st.setdefault("psk_hash", {})
     for n in nets:
+        if not n.get("psk") and not n.get("open"):
+            continue                    # password kept: nothing new to know
         h = hashlib.sha256(("lynx-psk\n" + n.get("psk", "")).encode()).hexdigest()[:16]
         if hashes.get(n["ssid"]) not in (None, h):
             for k in ("auth", "proven", "tests"):
