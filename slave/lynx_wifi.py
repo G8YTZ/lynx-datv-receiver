@@ -40,6 +40,12 @@ SRT_MSG = "/dev/shm/lynx-slave-srt-msg"           # srt-live-transmit's last wor
 ASK_FOR = 600              # a Use now or Test older than this is stale: not acted on
 STATUS = "/dev/shm/lynx-wifi-status"      # for the heartbeat: what the hub's page shows
 PREFIX = "lynx-wifi-"
+# The plug-and-play receiver's own Wi-Fi (lynx_setup.py): never a network to
+# join or report. While its set-up page is up, or it is trying a network,
+# BUSY is fresh and this leaves the radio alone.
+SETUP_PROFILE = "lynx-setup"
+SETUP_BUSY = "/run/lynx-setup/busy"
+SETUP_BUSY_FOR = 180
 RESCUE_AFTER = 180          # seconds without the hub before trying another network
 REJOIN_AFTER = 150          # seconds without the hub before asking to join again
 REJOIN_EVERY = 600          # and no more often than this
@@ -95,10 +101,10 @@ def wifi_profiles():
     out = {}
     for line in nmcli("-f", "NAME,TYPE", "connection", "show").splitlines():
         f = split(line)
-        if len(f) >= 2 and f[1] == "802-11-wireless":
+        if len(f) >= 2 and f[1] == "802-11-wireless" and f[0] != SETUP_PROFILE:
             info = nmcli("-g", "802-11-wireless.ssid,connection.autoconnect-priority",
                          "connection", "show", f[0]).splitlines()
-            out[f[0]] = {"ssid": info[0] if info else "",
+            out[f[0]] = {"ssid": split(info[0])[0] if info else "",   # a ':' in the name comes escaped
                          "priority": int(info[1]) if len(info) > 1 and info[1].lstrip("-").isdigit() else 0}
     return out
 
@@ -106,7 +112,7 @@ def wifi_profiles():
 def active_wifi():
     for line in nmcli("-f", "NAME,TYPE,DEVICE", "connection", "show", "--active").splitlines():
         f = split(line)
-        if len(f) >= 2 and f[1] == "802-11-wireless":
+        if len(f) >= 2 and f[1] == "802-11-wireless" and f[0] != SETUP_PROFILE:
             return f[0]
     return None
 
@@ -624,6 +630,11 @@ def rescue(st):
 def main():
     if not conf_value("HUB_NAME"):
         return 0                        # not through a hub: nothing to watch
+    try:
+        if time.time() - os.path.getmtime(SETUP_BUSY) < SETUP_BUSY_FOR:
+            return 0                    # the set-up page has the radio
+    except OSError:
+        pass
     st = load_state()
     if subprocess.run(["which", "nmcli"], capture_output=True).returncode:
         if os.path.exists(PENDING):

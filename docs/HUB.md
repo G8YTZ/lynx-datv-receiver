@@ -10,6 +10,10 @@ Remote Rx <--signed settings, Update-----------  hub  <--settings------ Lynx
 
 The settings stay signed with the key the Remote Rx and its Lynx share. The hub passes them on but never holds that key, and takes a Remote Rx's heartbeat only from the address its passphrase-checked SRT comes from.
 
+## The easy way: a plug-and-play card
+
+A card made from the ready-made image needs no commands: it offers its own Wi-Fi with a set-up page, then asks the hub to join by itself. See [slave/card/README.md](../slave/card/README.md).
+
 ## Joining a Remote Rx to the hub: one command
 
 On the Raspberry Pi (a fresh card with Raspberry Pi OS, or a Remote Rx that is already set up), logged in as its normal user:

@@ -1,0 +1,102 @@
+#!/bin/bash
+# The part of build-card.sh that runs inside the image, as root in a chroot.
+# Everything that can come from the checkout does (slave/UPDATE-DISCIPLINE.md,
+# rule 1); what is written here can only change with a new card.
+set -euo pipefail
+: "${LYNX_BRANCH:?}" "${LYNX_HUB:?}"
+[ -f /tmp/ca.pem ] && export CURL_CA_BUNDLE=/tmp/ca.pem GIT_SSL_CAINFO=/tmp/ca.pem
+aptopt=()
+[ -f /tmp/ca.pem ] && aptopt=(-o Acquire::https::CAInfo=/tmp/ca.pem)
+
+apt-get "${aptopt[@]}" -qq update
+apt-get "${aptopt[@]}" -qq -y install --no-install-recommends \
+    srt-tools git make gcc libc6-dev libusb-1.0-0-dev libasound2-dev \
+    network-manager dnsmasq-base nftables iw rfkill avahi-daemon sudo </dev/null
+
+# The user everything runs as. No password, so nobody can log in with one.
+id pi >/dev/null 2>&1 || useradd -m -s /bin/bash pi
+usermod -aG video,plugdev,netdev,audio pi
+passwd -l pi >/dev/null
+
+echo "== The receiver software"
+sudo -u pi env ${GIT_SSL_CAINFO:+GIT_SSL_CAINFO="$GIT_SSL_CAINFO"} ${https_proxy:+https_proxy="$https_proxy"} \
+    git clone -q --depth 50 -b "$LYNX_BRANCH" https://github.com/G8YTZ/lynx-datv-receiver.git /home/pi/lynx-datv-receiver
+slave=/home/pi/lynx-datv-receiver/slave
+[ -f "$slave/lynx_setup.py" ] || { echo "$LYNX_BRANCH has no lynx_setup.py: a card from it would have no set-up page" >&2; exit 1; }
+
+# The ordinary installer, which wants the normal user and sudo.
+echo 'pi ALL=(ALL) NOPASSWD:SETENV: ALL' > /etc/sudoers.d/lynx-build
+sudo -u pi env HOME=/home/pi ${GIT_SSL_CAINFO:+GIT_SSL_CAINFO="$GIT_SSL_CAINFO"} ${https_proxy:+https_proxy="$https_proxy"} \
+    bash "$slave/install.sh"
+rm -f /etc/sudoers.d/lynx-build /etc/sudoers.d/010_pi-nopasswd
+
+# This card's own conf. No KEY (each receiver makes its own at first start)
+# and no frequency: the hub's page gives it one with Approve.
+cat > /etc/lynx-slave.conf <<CONF
+# Lynx Remote Rx, plug-and-play card. Filled in when the hub approves it.
+LYNX_HOST="$LYNX_HUB"
+HUB_CONTROL_PORT="9930"
+NAME=""
+LOCATOR=""
+TRANSPORT="srt"
+SRT_LATENCY="1000"
+INTERVAL="2.0"
+CONF
+rm -f /etc/lynx-slave.conf.bak-*
+rm -rf /var/lib/lynx-slave/* /var/lib/lynx-setup
+
+echo "== The set-up page"
+cat > /etc/systemd/system/lynx-setup.service <<UNIT
+[Unit]
+Description=Lynx Remote Rx set-up page, and asking the hub to join
+After=NetworkManager.service avahi-daemon.service
+Wants=NetworkManager.service
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/bin/python3 -u $slave/lynx_setup.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+UNIT
+# Not on the air until the hub has approved it: before that there is nowhere
+# to send a picture. A condition that fails isn't a failure, so no restarts.
+mkdir -p /etc/systemd/system/lynx-slave.service.d
+cat > /etc/systemd/system/lynx-slave.service.d/plug-and-play.conf <<'UNIT'
+[Service]
+ExecCondition=/bin/grep -q ^HUB_NAME= /etc/lynx-slave.conf
+UNIT
+systemctl enable lynx-setup.service lynx-slave.service lynx-wifi.timer avahi-daemon.service
+
+# Every name a phone asks for on the set-up Wi-Fi is this receiver.
+mkdir -p /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/conf.d
+echo 'address=/#/4.3.2.1' > /etc/NetworkManager/dnsmasq-shared.d/lynx-setup.conf
+printf '[connection]\nwifi.powersave=2\n' > /etc/NetworkManager/conf.d/lynx.conf
+
+echo "== Raspberry Pi OS: no questions at first start"
+echo lynx-rx > /etc/hostname
+sed -i '/^127\.0\.1\.1/d' /etc/hosts
+echo '127.0.1.1 lynx-rx' >> /etc/hosts
+systemctl disable userconfig.service 2>/dev/null || true
+systemctl mask userconfig.service
+if [ -d /etc/cloud ]; then touch /etc/cloud/cloud-init.disabled; fi
+# Wi-Fi stays off in Raspberry Pi OS until it is told a country.
+grep -q cfg80211.ieee80211_regdom /boot/firmware/cmdline.txt \
+    || sed -i '1s/$/ cfg80211.ieee80211_regdom=GB/' /boot/firmware/cmdline.txt
+
+cat > /etc/lynx-card <<INFO
+Lynx plug-and-play Remote Rx card
+built     $(date -u +%Y-%m-%d)
+base      $(cat /etc/rpi-issue 2>/dev/null | head -1)
+receiver  $(git -c safe.directory='*' -C "$slave" log -1 --format='%h %s') ($LYNX_BRANCH)
+hub       $LYNX_HUB
+INFO
+
+echo "== Nothing of this machine left behind"
+apt-get clean
+rm -rf /var/lib/apt/lists/* /root/.bash_history /home/pi/.bash_history /home/pi/.gitconfig
+rm -f /etc/ssh/ssh_host_*
+echo uninitialized > /etc/machine-id
+rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
+find /var/log -type f -exec truncate -s 0 {} +
+if grep -rlE '^KEY="?[0-9a-f]{16}' /etc/lynx-slave.conf*; then echo "a key is in the image" >&2; exit 1; fi
