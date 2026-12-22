@@ -131,12 +131,22 @@ def apply_pending(st):
         st["use"] = use                 # switched to below, once the profiles are in
     if want.get("networks") is None:
         os.remove(PENDING)
+        asked = set(want.get("remove") or [])
+        have = wifi_profiles()
+        remove_networks(st, [n for n in have if not n.startswith(PREFIX) and have[n]["ssid"] in asked])
         set_preferred(st, want.get("pref"))
         return
     nets = [n for n in want.get("networks", []) if n.get("ssid")][:8]
     have = wifi_profiles()
+    # Matched by network name, not by position: a profile is only rewritten
+    # for its own network, so taking one off the list removes that one only.
+    mine = {have[n]["ssid"]: n for n in have if n.startswith(PREFIX)}
+    used = set(mine.values())
     for i, n in enumerate(nets, 1):
-        name = f"{PREFIX}{i}"
+        name = mine.get(n["ssid"])
+        if not name:
+            name = next(f"{PREFIX}{k}" for k in range(1, 50) if f"{PREFIX}{k}" not in have and f"{PREFIX}{k}" not in used)
+            used.add(name)
         sec = (["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", n["psk"]] if n.get("psk") else [])
         common = ["802-11-wireless.ssid", n["ssid"], "connection.autoconnect", "yes",
                   "connection.autoconnect-priority", str(50 - i)]
@@ -151,13 +161,11 @@ def apply_pending(st):
             log(f"network {i}: '{n['ssid']}' set")
         except RuntimeError as e:
             log(f"network {i}: '{n['ssid']}' not set: {e}")
-    for name in have:
-        if name.startswith(PREFIX) and name[len(PREFIX):].isdigit() and int(name[len(PREFIX):]) > len(nets):
-            if name == active_wifi():
-                log(f"{name} is in use: kept until the receiver is on another network")
-                continue
-            nmcli("connection", "delete", name)
-            log(f"{name} removed")
+    wanted = {n["ssid"] for n in nets}
+    asked = set(want.get("remove") or [])
+    going = [n for n in have if (n.startswith(PREFIX) and have[n]["ssid"] not in wanted)
+             or (not n.startswith(PREFIX) and have[n]["ssid"] in asked and have[n]["ssid"] not in wanted)]
+    remove_networks(st, going)
     st["version"] = want.get("v")
     st["ssids"] = [n["ssid"] for n in nets]
     # The profiles made here were just rewritten with their own priority.
@@ -211,13 +219,86 @@ def use_now(st):
         return
     if cur and now_ok():
         st["last_good"] = cur
-    st["switched_at"], st["tried"] = time.time(), [name]
+    st["switched_at"], st["tried"], st["trial"] = time.time(), [name], name
     log(f"switching to '{use['ssid']}' as asked; back to '{st.get('last_good')}' if it can't reach the hub")
     r = subprocess.run(["nmcli", "connection", "up", name], capture_output=True, text=True, timeout=90)
     if r.returncode:
         log(f"'{use['ssid']}' didn't connect: {(r.stderr or r.stdout).strip()}")
         if st.get("last_good"):
             subprocess.run(["nmcli", "connection", "up", st["last_good"]], capture_output=True, timeout=90)
+
+
+PROVEN_S = 3600            # a network must have reached the hub this long, unbroken, to be relied on
+
+
+def removal_ok(st, going_ssids):
+    """Justin's rule (22 Dec 2026): never take a network away unless what is
+    left includes one that has reached the hub for a continuous hour."""
+    left = {p["ssid"] for p in wifi_profiles().values()} - set(going_ssids)
+    proven = st.get("proven", {})
+    return any(proven.get(s, 0) >= PROVEN_S for s in left)
+
+
+def remove_networks(st, names):
+    if not names:
+        return
+    profiles = wifi_profiles()
+    ssids = [profiles[n]["ssid"] for n in names if n in profiles]
+    if not removal_ok(st, ssids):
+        st["refused"] = ssids
+        log(f"kept {', '.join(ssids)}: removing would leave no network that has reached the hub"
+            f" for an hour without a break")
+        return
+    st.pop("refused", None)
+    cur = active_wifi()
+    for n in names:
+        if n == cur:
+            # Onto the proven one first, then take this one away.
+            proven = st.get("proven", {})
+            best = max((m for m in profiles if m not in names), default=None,
+                       key=lambda m: proven.get(profiles[m]["ssid"], 0))
+            if best:
+                log(f"moving to '{profiles[best]['ssid']}' before removing '{profiles[n]['ssid']}'")
+                r = subprocess.run(["nmcli", "connection", "up", best], capture_output=True, text=True, timeout=90)
+                if r.returncode:
+                    log(f"couldn't move: '{profiles[n]['ssid']}' kept")
+                    continue
+                st["switched_at"] = time.time()
+        nmcli("connection", "delete", n)
+        log(f"'{profiles[n]['ssid']}' removed")
+
+
+def track_proven(st):
+    """How long each network has reached the hub without a break: the best
+    unbroken run, kept by network name."""
+    now = time.time()
+    cur = active_wifi()
+    ssid = wifi_profiles().get(cur, {}).get("ssid") if cur else None
+    run = st.get("run") or {}
+    if ssid and now_ok():
+        if run.get("ssid") != ssid:
+            run = {"ssid": ssid, "since": now}
+        proven = st.setdefault("proven", {})
+        proven[ssid] = max(proven.get(ssid, 0), int(now - run["since"]))
+        if proven[ssid] >= 300 and st.get("trial") == cur:
+            st.pop("trial", None)       # it has proved itself: no longer on trial
+    else:
+        run = {}
+    st["run"] = run
+
+
+def internet_ok():
+    """Does this network reach the internet at all? If it does and only the
+    hub is silent, the hub is down or restarting (an update on the BATC box,
+    22 Dec 2026): moving to another network wouldn't help, and did harm."""
+    import socket
+    for host in ("1.1.1.1", "8.8.8.8", "9.9.9.9"):
+        try:
+            socket.create_connection((host, 443), timeout=3).close()
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def rescue(st):
@@ -238,6 +319,14 @@ def rescue(st):
         return
     up_s = float(open("/proc/uptime").read().split()[0])
     quiet = min(now - ok_at, up_s)
+    # A network on trial (just switched to from the page) must reach the hub
+    # itself; any other only has to reach the internet to be kept.
+    if quiet >= RESCUE_AFTER and st.get("trial") != cur and internet_ok():
+        if not st.get("hub_quiet_said"):
+            log(f"no hub for {quiet:.0f}s, but '{cur}' reaches the internet: staying on it")
+            st["hub_quiet_said"] = True
+        return
+    st.pop("hub_quiet_said", None)
     if quiet < RESCUE_AFTER or now - st.get("switched_at", 0) < SETTLE or wired_up():
         return
     seen = set()
@@ -271,6 +360,7 @@ def main():
             log("Wi-Fi from the hub needs NetworkManager (Raspberry Pi OS Bookworm or later)")
             os.remove(PENDING)
     else:
+        track_proven(st)
         apply_pending(st)
         use_now(st)
         rescue(st)
@@ -292,14 +382,33 @@ def write_status(st):
     for n in sorted(profiles, key=lambda n: (-profiles[n]["priority"], n)):
         if profiles[n]["ssid"] and profiles[n]["ssid"] not in have:
             have.append(profiles[n]["ssid"])
-    seen = in_range()
-    out = {"seen": {s: seen[s] for s in have if s in seen},
+    now = time.time()
+    if now - st.get("scan_at", 0) >= SCAN_EVERY:
+        # A fresh scan now and then: NetworkManager hardly scans while it is
+        # connected with a good signal, so the last results held little but
+        # the network in use ("not in range" for one that was, 22 Dec 2026).
+        st["scan_at"] = now
+        nmcli("device", "wifi", "rescan")
+        time.sleep(6)
+    memo = st.setdefault("seen", {})
+    for ssid, dbm in in_range().items():
+        memo[ssid] = [dbm, now]
+    for ssid in [k for k, v in memo.items() if now - v[1] > SEEN_FOR]:
+        memo.pop(ssid)
+    proven = st.get("proven", {})
+    out = {"seen": {s: memo[s][0] for s in have if s in memo},
+           "proven": {s: int(proven[s]) for s in have if s in proven},
+           "refused": st.get("refused") or [],
            "v": st.get("version"), "pref": st.get("pref") or None, "now": profiles.get(cur, {}).get("ssid") if cur else None, "have": have}
     tmp = STATUS + ".tmp"
     with open(tmp, "w") as f:
         json.dump(out, f)
     os.chmod(tmp, 0o644)
     os.replace(tmp, STATUS)
+
+
+SCAN_EVERY = 300           # seconds between our own scans
+SEEN_FOR = 900             # a network seen in a scan this recently counts as in range
 
 
 def in_range():
