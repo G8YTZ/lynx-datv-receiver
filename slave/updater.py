@@ -71,6 +71,9 @@ SOURCE_MODULES = ("longmynd_source.py", "knucker_source.py",
                   "picotuner_source.py")
 
 
+# The branches a receiver may be told to update to.
+ALLOWED_REFS = ("remote-rx-hub", "main")
+
 def git(repo, *args, timeout=GIT_TIMEOUT_SECS):
     """(ok, output). Never raises: every caller here is running
     unattended at the far end of a link nobody can reach."""
@@ -118,10 +121,12 @@ def parse_command_packet(data: bytes, key: str):
         return None
     if cmd.get("cmd") != "update":
         return None
-    # A branch name, not an arbitrary ref: this is fetched and checked
-    # out on a machine nobody can reach, so keep the surface small.
+    # Only our own release branches: this is fetched and checked out on a
+    # machine nobody can reach. A character check alone let through refs
+    # such as pull/7/head (anyone's pull request on the public repository)
+    # or a bare commit id.
     ref = str(cmd.get("ref") or "").strip()
-    if not ref or not all(c.isalnum() or c in "-_./" for c in ref) or ".." in ref:
+    if ref not in ALLOWED_REFS:
         return None
     cmd["ref"] = ref
     return cmd
@@ -244,7 +249,7 @@ def perform_update(slave_dir, repo, ref, state_path, log=print):
         # not ours to do.
         return False, "refusing: the checkout has local changes", False
 
-    ok, out = git(repo, "fetch", "--depth", "50", "origin", ref)
+    ok, out = git(repo, "fetch", "--depth", "50", "origin", "refs/heads/" + ref)
     if not ok:
         return False, f"fetch failed: {out}", False
 
