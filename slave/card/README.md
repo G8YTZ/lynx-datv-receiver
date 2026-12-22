@@ -4,7 +4,7 @@ An image to flash onto a microSD card (8 GB or larger) for a Raspberry Pi Zero 2
 
 ## Making a card
 
-Raspberry Pi Imager: **Device** Raspberry Pi Zero 2 W, **Operating system** *Use custom* and the image, then the card. Unpack the `.img.xz` first and pick the `.img`: Imager should take either, but on a Mac it had to be unpacked (22 Dec 2026). If it offers customisation, choose no: the card needs none.
+Raspberry Pi Imager: **Device** Raspberry Pi Zero 2 W, **Operating system** *Use custom* and the `.img.xz` file, then the card. If it offers customisation, choose no: the card needs none.
 
 ## At the site
 

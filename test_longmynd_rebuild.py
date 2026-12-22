@@ -48,9 +48,7 @@ class RebuildTest(unittest.TestCase):
              "--freq", "437000", "--sr", "333", "--name", "Test", "--interval", "0.2",
              "--status-port", str(rx.getsockname()[1]), "--longmynd-dir", self.d,
              "--settings-file", os.path.join(self.d, "none.json")],
-            # Forced: nothing is on USB here, which would read as unplugged.
-            env=dict(os.environ, LYNX_TUNER_CHOSEN="1", LYNX_TUNER_FORCED="1"),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            env=dict(os.environ, LYNX_TUNER_CHOSEN="1"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (p.terminate(), p.wait(10)))
         return rx
 

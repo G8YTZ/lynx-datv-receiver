@@ -104,7 +104,6 @@ import time
 import remote_common
 import srt_link
 import ts_info
-import tuner_watch
 
 # Where CombiTunerExpress is pointed, so the stream passes through the
 # parser on its way out. 15998 and 15999 belong to Longmynd's aligner
@@ -156,7 +155,6 @@ class KnuckerState:
         # the callsign comes from: this tuner's binary reports the
         # signal but never its content. Optional so the state can be
         # built and tested without a stream behind it.
-        self.fault = ""             # why there is no tuner, for the heartbeat
         self.stream = stream if stream is not None else ts_info.TsInfo()
         self._lock = threading.Lock()
         self.locked = False
@@ -518,8 +516,7 @@ def main():
     # share the datagrams out between the two readers rather than
     # duplicate them, which would quietly halve the stream reaching the
     # repeater.
-    tap = ts_info.TapThread(TS_TAP_PORT, (ts_host, ts_port), stream, stop)
-    tap.start()
+    ts_info.TapThread(TS_TAP_PORT, (ts_host, ts_port), stream, stop).start()
 
     if args.key:
         threading.Thread(
@@ -578,19 +575,8 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    def swap():
-        """Another tuner is there: end, and systemd has the wrapper choose."""
-        updater.planned_restart(args.update_file)
-        os.kill(os.getpid(), signal.SIGTERM)
-
-    watch = tuner_watch.TunerWatch("knucker", swap)
-    ran = None
     last_reported = None
     while not stopping:
-        if ran is not None:
-            watch.before_start(ran)
-            if stopping:
-                break
         started = time.time()
         print("[tuner] starting CombiTunerExpress")
         tuner.clear_signal()
@@ -599,16 +585,8 @@ def main():
                          daemon=True).start()
 
         last_searching = 0.0
-        why = ""
         while proc.poll() is None and not stopping:
             snap = tuner.snapshot()
-            why = watch.running(started, snap["locked"], tuner.last_line_at, tap.datagrams)
-            if why and not stopping:
-                print(f"[tuner] {why}")
-                tuner_watch.stop_driver(proc)
-                break
-            if tuner.fault and time.time() - started > 15:
-                tuner.fault = watch.fault
             now = snap["locked"]
             if now != last_reported:
                 if snap["locked"]:
@@ -636,9 +614,6 @@ def main():
         tuner.clear_signal()
         last_reported = None
         ran = time.time() - started
-        tuner.fault = why or f"the tuner driver stopped (code {proc.returncode})"
-        if not why and not any(k == "knucker" for k, _n in tuner_watch.fitted()):
-            tuner.fault = "no tuner found on USB"
         print(f"[tuner] CombiTunerExpress exited (rc={proc.returncode}) after "
               f"{ran:.0f}s - restarting in {RESTART_DELAY_SECS:.0f}s")
         time.sleep(RESTART_DELAY_SECS)

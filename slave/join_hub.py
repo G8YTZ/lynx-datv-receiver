@@ -36,8 +36,6 @@ import subprocess
 import sys
 import time
 
-sys.dont_write_bytecode = True     # runs as root, in a checkout that must stay the user's (see updater.py)
-
 CONF = "/etc/lynx-slave.conf"
 SETTINGS = "/var/lib/lynx-slave/settings.json"
 DEFAULT_CONTROL_PORT = 9930

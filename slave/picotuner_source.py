@@ -151,16 +151,9 @@ def main():
     # Deliberately not a busy loop and deliberately not an exit. Exiting
     # would have systemd restart us for ever (Restart=always, no start
     # limit), which is the five-second flap this module replaces.
-    def swap():
-        updater.planned_restart(args.update_file)
-        stop.set()
-
-    import tuner_watch
-    watch = tuner_watch.TunerWatch("picotuner", swap)
     last = time.monotonic()
     while not stop.is_set():
         stop.wait(1.0)
-        watch.absent()          # another tuner in its place: end, to start on that
         now = time.monotonic()
         if now - last >= REMINDER_SECS:
             last = now
