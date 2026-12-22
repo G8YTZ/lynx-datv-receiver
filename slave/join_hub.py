@@ -232,12 +232,52 @@ def resolve(host: str, port: int):
     return socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
 
 
+CODE_FILE = "/etc/lynx-join-code"     # the hub's members' joining code, root only
+
+# The joining code: where the hub is, and the proof of membership, in one
+# code a member types (sent to them by the hub's admin; the hub's address is
+# then in no image or file anyone can download). 18 bytes: version 1, IPv4
+# address, control port, 10 random bytes (80 bits: not to be guessed, even
+# offline from a captured request), first byte of sha256 of those 17;
+# base32 in an alphabet with no I, O, 0 or 1: 29 characters, in groups of 4.
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def norm_join_code(text: str) -> str:
+    return re.sub(r"[\s-]", "", str(text or "")).upper()
+
+
+def make_join_code(ip: str, port: int, secret: bytes) -> str:
+    if len(secret) != 10:
+        raise ValueError("10 random bytes")
+    b = bytes([1]) + socket.inet_aton(ip) + int(port).to_bytes(2, "big") + secret
+    b += hashlib.sha256(b).digest()[:1]
+    n, bits = int.from_bytes(b, "big") << 1, len(b) * 8 + 1     # 145 bits: 29 characters
+    out = "".join(CODE_ALPHABET[(n >> (bits - 5 * (i + 1))) & 31] for i in range(bits // 5))
+    return "-".join(out[i:i + 4] for i in range(0, len(out), 4))
+
+
+def read_join_code(text: str):
+    """(host, port, normalised code) from a typed code; ValueError if it
+    isn't one (a mistyped character fails the check byte)."""
+    c = norm_join_code(text)
+    if len(c) != 29 or any(ch not in CODE_ALPHABET for ch in c):
+        raise ValueError("a joining code is 29 letters and digits in groups of 4, as the hub's admin sent it")
+    n = 0
+    for ch in c:
+        n = n * 32 + CODE_ALPHABET.index(ch)
+    b = (n >> 1).to_bytes(18, "big")
+    if b[0] != 1 or hashlib.sha256(b[:17]).digest()[:1] != b[17:]:
+        raise ValueError("that joining code has a mistake in it: check each character")
+    return socket.inet_ntoa(b[1:5]), int.from_bytes(b[5:7], "big"), c
+
+
 def _auth(key: str, *parts: str) -> str:
     return hmac.new(key.encode(), "\n".join(parts).encode(), hashlib.sha256).hexdigest()
 
 
 def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
-         wait_min: float = WAIT_MINUTES):
+         wait_min: float = WAIT_MINUTES, member_code: str = ""):
     """Ask, show the code, wait for the hub's answer.
 
     With the hub key this receiver already has, the request is signed: a
@@ -250,6 +290,10 @@ def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
     me = dict(me, pub=pub.hex())
     if hub_key:
         me["auth"] = _auth(hub_key, "lynx-join-auth", jid, pub.hex())
+    if member_code:
+        # Proves this receiver was given the hub's members' joining code,
+        # without sending the code: the hub ignores requests that can't.
+        me["member"] = _auth(re.sub(r"[\s-]", "", member_code).upper(), "lynx-join-member", jid, pub.hex())
     hello = f"LXH1 join {jid}\n{json.dumps(me, separators=(',', ':'))}".encode()
     addr = resolve(host, port)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -276,8 +320,10 @@ def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
             data, src = s.recvfrom(4096)
         except socket.timeout:
             if not code and not said_no_answer:
-                print("  No answer yet. Is the hub's page set up with a control port?")
-                said_no_answer = auto
+                print("  No answer yet. A hub ignores a receiver without its members' joining code:"
+                      + (" is the code right?" if member_code else " give it after the hub's name.")
+                      + " Is the hub set up with a control port?")
+                said_no_answer = True
             continue
         if src[0] != addr[0]:
             continue                    # only the hub may answer
@@ -334,6 +380,9 @@ def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
         elif parts[1] == "refused":
             print("  The hub's page refused this receiver.")
             return None
+        elif parts[1] == "nocode" and not hub_key:
+            print("  The hub says the joining code isn't right: ask for the current one.")
+            raise SystemExit(4)
     print(f"  Nobody approved it in {wait_min:g} minutes." + ("" if auto else " Run this again to retry."))
     return None
 
@@ -370,6 +419,7 @@ def main() -> int:
     ap.add_argument("--wait", type=float, default=WAIT_MINUTES, help="minutes to wait for an answer")
     ap.add_argument("--conf", default=CONF)
     ap.add_argument("--no-restart", action="store_true", help="write the conf, don't restart lynx-slave")
+    ap.add_argument("--code", default="", help="the hub's members' joining code (else from " + CODE_FILE + ")")
     a = ap.parse_args()
     lines, vals = read_conf(a.conf)
     if a.auto and not a.hub:
@@ -385,6 +435,13 @@ def main() -> int:
         hosts = hub_hosts(saved, vals.get("LYNX_HOST", ""))
         port = saved.get("hub_control_port") or vals.get("HUB_CONTROL_PORT") or DEFAULT_CONTROL_PORT
         a.hub = f"{hosts[hub_host_index() % len(hosts)]}:{port}"
+    if not a.hub and a.code:
+        try:
+            h_, p_, _ = read_join_code(a.code)
+        except ValueError as e:
+            print(f"  {e}", file=sys.stderr)
+            return 4
+        a.hub = f"{h_}:{p_}"
     if not a.hub:
         ap.error("which hub? For example: batc.org.uk")
     host, _, p = a.hub.partition(":")
@@ -408,7 +465,19 @@ def main() -> int:
         write_conf(a.conf, keep, backup=True)
         lines = keep
 
-    w = join(host, port, about_me(vals), vals.get("HUB_KEY", ""), a.auto, a.wait)
+    code = re.sub(r"[\s-]", "", a.code).upper()     # as the hub reads it: case, spaces, dashes don't matter
+    if not code:
+        try:
+            with open(CODE_FILE) as f:
+                code = f.read().strip()
+        except OSError:
+            pass
+    elif os.geteuid() == 0:
+        # Kept for asking again later (a hub that has lost this receiver).
+        fd = os.open(CODE_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(code + "\n")
+    w = join(host, port, about_me(vals), vals.get("HUB_KEY", ""), a.auto, a.wait, code)
     if not w:
         return 1
     try:
@@ -416,7 +485,10 @@ def main() -> int:
     except (KeyError, ValueError, TypeError) as e:
         print(f"The hub's answer had a bad value ({e}); nothing changed.", file=sys.stderr)
         return 1
-    new["LYNX_HOST"] = host
+    # The hub's own name when it gives one: an address taken from a joining
+    # code would strand this receiver if the hub's address changed.
+    named = str(w.get("hub_host") or ((w.get("settings") or {}).get("hub_hosts") or [""])[0] or "")
+    new["LYNX_HOST"] = named if re.match(r"^[A-Za-z0-9.-]{1,100}$", named) else host
     if a.auto and all(vals.get(k, "") == v for k, v in new.items() if k not in ("FREQ", "SR", "NAME", "LOCATOR", "SRT_LATENCY")):
         print("  The hub's details are the ones this receiver has: nothing to change.")
         return 0

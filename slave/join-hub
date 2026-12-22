@@ -1,7 +1,11 @@
 #!/bin/bash
 # Join this Raspberry Pi to a Lynx-Edge hub as a Remote Rx: the one command.
 #
-#   curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s batc.org.uk
+#   curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s CODE
+#
+# CODE is the joining code from the hub's admin (its Receivers page): it says
+# where the hub is, and proves this receiver may ask. A hub ignores requests
+# without it. (HUB CODE, a hub's name then its code, works too.)
 #
 # Run as the Pi's normal user (it uses sudo where it must). It
 #   1. fetches or updates the Remote Rx software (~/lynx-datv-receiver),
@@ -14,12 +18,17 @@
 set -euo pipefail
 
 HUB="${1:-}"
+CODE="${2:-}"
+# One argument that looks like a joining code: the code alone.
+if [ -z "$CODE" ] && [[ "$HUB" =~ ^[A-Za-z2-9]{4}(-?[A-Za-z2-9]{1,4}){6,7}$ ]]; then
+    CODE="$HUB"; HUB=""
+fi
 BRANCH="${LYNX_BRANCH:-remote-rx-hub}"
 REPO="https://github.com/G8YTZ/lynx-datv-receiver.git"
 DIR="$HOME/lynx-datv-receiver"
 
-if [ -z "$HUB" ]; then
-    echo "Which hub? For example:  ... | bash -s batc.org.uk" >&2
+if [ -z "$HUB" ] && [ -z "$CODE" ]; then
+    echo "The joining code from the hub's admin, please:  ... | bash -s ABCD-EFGH-..." >&2
     exit 2
 fi
 if [ "$(id -u)" -eq 0 ]; then
@@ -48,5 +57,8 @@ echo "== Installing (keeps the existing conf and key)"
 # until the join below repairs it, so a failure here is not the end.
 bash "$DIR/slave/install.sh" || echo "   (the installer reported a problem; carrying on to join)"
 
-echo "== Joining $HUB"
+echo "== Joining the hub${HUB:+ $HUB}"
+if [ -n "$CODE" ]; then
+    exec sudo python3 "$DIR/slave/join_hub.py" ${HUB:+"$HUB"} --code "$CODE"
+fi
 exec sudo python3 "$DIR/slave/join_hub.py" "$HUB"
