@@ -504,7 +504,8 @@ class Setup:
                     self.start_ap()
                     return
             if now > self.driver_at:
-                self.driver_at = now + (300 if knucker_driver() else 60)
+                self.driver_at = now + 60
+                knucker_driver()
             return
         self.net_ok = self.net_ok and up
         if self.down_since is None:

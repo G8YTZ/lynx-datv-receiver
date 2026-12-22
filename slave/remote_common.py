@@ -481,8 +481,11 @@ class StatusSender(threading.Thread):
                 # a panel showing a MER from one moment beside a lock
                 # state from another is how you chase a fault that is
                 # not there.
+                # A hub keeps the last one it was sent, so with nothing to
+                # say it is told so: a tuner taken away went on showing the
+                # signal it last had (22 Dec 2026).
                 quality = self.quality_builder(snap)
-                if quality:
+                if quality or hub:
                     sock.sendto((quality_head + quality + "\n").encode(),
                                 quality_to)
             except OSError as e:

@@ -67,6 +67,7 @@ import time
 import agc_table
 import remote_common
 import srt_link
+import tuner_watch
 import updater
 
 # What a Remote Rx reports and how it talks to the repeater lives in
@@ -517,9 +518,10 @@ def main():
                      args=(args.update_file,),
                      kwargs={"stop": stop, "need_hub": bool(getattr(args, "hub_name", ""))}, daemon=True).start()
 
-    sender = None
+    sender = aligner = None
     if args.transport == "srt":
-        srt_link.AlignerThread(stop).start()
+        aligner = srt_link.AlignerThread(stop)
+        aligner.start()
         sender = srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
                                     (f"publish:{args.hub_name}:{args.hub_token}" if args.hub_name else args.name), stop,
                                     passphrase=args.srt_passphrase)
@@ -594,7 +596,19 @@ def main():
     last_reported = None
     seen_errors = {"last": None, "now": ""}
     rebuild_at = 0.0
+
+    def swap():
+        """Another tuner is there: end, and systemd has the wrapper choose."""
+        updater.planned_restart(args.update_file)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    watch = tuner_watch.TunerWatch(args.tuner_kind, swap)
+    ran = None
     while not stopping:
+        if ran is not None:
+            watch.before_start(ran)
+            if stopping:
+                break
         started = time.time()
         print("[tuner] starting longmynd")
         # Inherited rather than discarded: under systemd these become
@@ -618,10 +632,17 @@ def main():
         reader.start()
 
         last_searching = 0.0
+        why = ""
         while proc.poll() is None and not stopping:
             snap = tuner.snapshot()
+            why = watch.running(started, snap["locked"], tuner.last_line_at,
+                                aligner.datagrams if aligner else None)
+            if why and not stopping:
+                print(f"[tuner] {why}")
+                tuner_watch.stop_driver(proc)
+                break
             if tuner.fault and time.time() - started > SETTLED_SECS:
-                tuner.fault = ""
+                tuner.fault = watch.fault
             now = (snap["locked"], snap["callsign"])
             if now != last_reported:
                 if snap["locked"]:
@@ -655,7 +676,7 @@ def main():
         last_reported = None
         ran = time.time() - started
         reader.join(2)
-        tuner.fault = why_stopped(proc.returncode, seen_errors["now"])
+        tuner.fault = why or why_stopped(proc.returncode, seen_errors["now"])
         print(f"[tuner] longmynd exited (rc={proc.returncode}) after {ran:.0f}s "
               f"- restarting in {RESTART_DELAY_SECS:.0f}s")
         if proc.returncode == -signal.SIGILL and time.time() >= rebuild_at:
