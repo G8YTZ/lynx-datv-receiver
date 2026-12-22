@@ -36,6 +36,8 @@ On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and wa
 
 The set-up Wi-Fi is open, so that a phone can join it with nothing to look up. A Wi-Fi password sent over it could be picked up by someone listening nearby in that moment.
 
+**Security updates.** Debian's security updates install by themselves, overnight (`slave/os_updates.py`). The Pi is never restarted for one; the receiver software is, for about half a minute, if a library it uses was updated. Raspberry Pi's own packages, such as the kernel and the Wi-Fi firmware, only change with a new card.
+
 A Knucker needs one thing more, which happens by itself: its driver is fetched from the BATC once the receiver is online, about a minute after the first start with a Knucker plugged in.
 
 ## Looking inside
