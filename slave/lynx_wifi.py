@@ -250,9 +250,16 @@ def join(st, name, ssid):
 
 def net_ready():
     """An address and a default route: the new network is up."""
-    a = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True).stdout
-    r = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True).stdout
-    return bool(a.strip()), bool(r.strip())
+    try:
+        a = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True).stdout
+        r = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True).stdout
+        return bool(a.strip()), bool(r.strip())
+    except OSError:                     # no iproute2: the kernel's routing table will do
+        try:
+            route = any(l.split()[1] == "00000000" for l in open("/proc/net/route").read().splitlines()[1:])
+        except (OSError, IndexError):
+            route = True
+        return route, route
 
 
 def fresh_call():
@@ -265,7 +272,10 @@ def fresh_call():
         if all(net_ready()):
             break
         time.sleep(1)
-    subprocess.run(["pkill", "-x", "srt-live-transmit"], capture_output=True)
+    try:
+        subprocess.run(["pkill", "-x", "srt-live-transmit"], capture_output=True)
+    except OSError:
+        pass
 
 
 def hub_udp():
