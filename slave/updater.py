@@ -68,7 +68,7 @@ GIT_TIMEOUT_SECS = 120
 # that commit must not be refused for not having a file that did not
 # exist yet.
 SOURCE_MODULES = ("longmynd_source.py", "knucker_source.py",
-                  "picotuner_source.py")
+                  "picotuner_source.py", "lynx_setup.py")
 
 
 def git(repo, *args, timeout=GIT_TIMEOUT_SECS):

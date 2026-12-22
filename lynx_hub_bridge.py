@@ -26,7 +26,7 @@ Minitiouner plugged into the receiver itself.
 The hub never holds the Remote Rx's key: it can pass the settings on but
 cannot make or change them, and the Remote Rx checks every one.
 
-    lynx_hub_bridge.py --hub batc.org.uk --name rx-g4xyz
+    lynx_hub_bridge.py --hub hub.example.org --name rx-g4xyz
     (or as the lynx-hub-bridge@rx-g4xyz service, from /etc/lynx-hub-bridge/rx-g4xyz.conf)
 """
 import argparse
@@ -185,7 +185,7 @@ class Bridge:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--hub", required=True, help="the hub's address, e.g. batc.org.uk")
+    ap.add_argument("--hub", required=True, help="the hub's address, e.g. hub.example.org")
     ap.add_argument("--name", required=True, help="the Remote Rx's name on the hub, e.g. rx-g4xyz")
     ap.add_argument("--control-port", type=int, default=9930, help="the hub's control port")
     ap.add_argument("--view-port", type=int, default=9900, help="the hub's viewing port")

@@ -10,12 +10,16 @@ Remote Rx <--signed settings, Update-----------  hub  <--settings------ Lynx
 
 The settings stay signed with the key the Remote Rx and its Lynx share. The hub passes them on but never holds that key, and takes a Remote Rx's heartbeat only from the address its passphrase-checked SRT comes from.
 
+## The easy way: a plug-and-play card
+
+A card made from the ready-made image needs no commands: it offers its own Wi-Fi with a set-up page, then asks the hub to join by itself. See [slave/card/README.md](../slave/card/README.md).
+
 ## Joining a Remote Rx to the hub: one command
 
 On the Raspberry Pi (a fresh card with Raspberry Pi OS, or a Remote Rx that is already set up), logged in as its normal user:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s batc.org.uk
+curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s ABCDE FGHIJ ...
 ```
 
 It fetches or updates the software, installs it (an existing conf and key are kept), then asks the hub to join and shows a six-digit code. On the hub's page the receiver appears at the top, **Receivers asking to join**, with a code. If the two codes match, give it a stream name (and a frequency and symbol rate if it has none) and press **Approve**. Its stream name, passphrase, hub key and settings go to the Pi encrypted, are written into `/etc/lynx-slave.conf`, and lynx-slave restarts. From then on the hub's page manages it.
@@ -72,7 +76,7 @@ curl -fsSL -o ~/lynx/lynx_hub_bridge.py $B/lynx_hub_bridge.py
 mkdir -p ~/.config/lynx-hub-bridge ~/.config/systemd/user
 curl -fsSL -o ~/.config/systemd/user/lynx-hub-bridge@.service "$B/lynx-hub-bridge@.service"
 cat > ~/.config/lynx-hub-bridge/rx-g4xyz.conf <<'CONF'
-HUB=batc.org.uk
+HUB=hub.example.org
 CONTROL_PORT=9930
 VIEW_PORT=9900
 STATUS_PORT=10997

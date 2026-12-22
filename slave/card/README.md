@@ -1,0 +1,48 @@
+# The plug-and-play Remote Rx card
+
+An image to flash onto a microSD card (8 GB or larger) for a Raspberry Pi Zero 2 W with a Minitiouner, a USB PicoTuner or a Knucker: it works out which is plugged in. The person at the site needs a phone and nothing else.
+
+## Making a card
+
+Raspberry Pi Imager: **Device** Raspberry Pi Zero 2 W, **Operating system** *Use custom* and the `.img.xz` file, then the card. If it offers customisation, choose no: the card needs none.
+
+## At the site
+
+1. Card in, tuner connected, power on. Within about three minutes a Wi-Fi called **Lynx-Rx-AB12** appears (the last four characters are this receiver's own).
+2. Join it with a phone. The set-up page opens by itself; if it doesn't, open `http://4.3.2.1`.
+3. Paste or type the Enigma code, choose the site's Wi-Fi and type its password. Town and locator are optional.
+4. The set-up Wi-Fi goes away. If it stays away, that's all. If it comes back, join it again: the page says what went wrong.
+
+**The Enigma code** is the hub's joining code. The hub only lists receivers that know its members' joining code, which also tells the receiver which hub to call. It is sent to members separately and isn't in the image. If the code has changed by the time the receiver asks, the set-up Wi-Fi comes back and asks for the new one.
+
+On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and waits until someone presses Approve. It stays the same request, with the same code, if it is switched off and on. The code is also shown at `http://lynx-rx-ab12.local` from the site's own network.
+
+| The Pi's green light | |
+|---|---|
+| Blinking evenly | Its set-up Wi-Fi is up |
+| Double beat | On the internet, waiting for Approve or calling the hub |
+| Steady | Connected to the hub |
+
+## It never needs a visit
+
+- If no Wi-Fi it knows works for 2 minutes, or nothing has reached the internet for 10, the set-up page comes back by itself. While it is up, the known networks are tried again every 3 minutes, unless someone is using the page, so a slow router after a power cut mends itself.
+- A wrong password typed on the page never replaces one that worked.
+- The set-up page can only be used from the receiver's own Wi-Fi. From the site's network there is a status page with nothing to press.
+- Refused on the hub's page: it asks again every hour.
+- The hub's **Update** updates the set-up page too.
+
+The set-up Wi-Fi is open, so that a phone can join it with nothing to look up. A Wi-Fi password sent over it could be picked up by someone listening nearby in that moment.
+
+A Knucker needs one thing more, which happens by itself: its driver is fetched from the BATC once the receiver is online, about a minute after the first start with a Knucker plugged in.
+
+## Looking inside
+
+There is no password on the card and SSH is off. To get in, put a public key on the card's boot partition as a file called `authorized_keys`, and start the receiver. Then `ssh pi@lynx-rx-ab12.local`, and `journalctl -u lynx-setup -f`.
+
+## Building the image
+
+```
+sudo slave/card/build-card.sh lynx-remote-rx.img.xz
+```
+
+See the top of the script for what it needs and its settings. What `in-image.sh` writes outside the checkout (the units, dnsmasq's one line, the card's conf) can only change with a new card; everything else follows the branch.
