@@ -178,11 +178,24 @@ class SrtSender(threading.Thread):
         # What the journal shows: never the passphrase itself.
         self.shown = srt_target(host, port, latency_ms, streamid,
                                 "***" if passphrase else "")
+        self._target = (host, port, latency_ms, streamid, passphrase)
         self.stop = stop
         self.proc = None
         self.starts = 0
         self.connected = False
         threading.Thread(target=self._mark, daemon=True, name="srt-ok").start()
+
+    def cmd_now(self):
+        """The call, with the hub's IPv4 address looked up afresh each time:
+        on a network that also has IPv6 (Starlink's does), srt-live-transmit
+        could try an IPv6 address the hub doesn't listen on, and a name
+        looked up on the last network may not be the right one on this."""
+        host, port, latency_ms, streamid, passphrase = self._target
+        try:
+            ip = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
+        except (OSError, IndexError):
+            return self.cmd
+        return [self.cmd[0], self.cmd[1], srt_target(ip, port, latency_ms, streamid, passphrase)]
 
     def _mark(self):
         """While the far end has us, say so in HUB_OK_FILE (memory, not the
@@ -204,7 +217,7 @@ class SrtSender(threading.Thread):
                 # Its messages are read here and passed to the journal:
                 # connect, disconnect and errors are exactly what a remote
                 # fault report needs. Line-buffered so we see them at once.
-                cmd = self.cmd
+                cmd = self.cmd_now()
                 if shutil.which("stdbuf"):
                     cmd = ["stdbuf", "-oL", "-eL"] + cmd
                 self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
