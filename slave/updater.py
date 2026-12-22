@@ -85,6 +85,11 @@ def git(repo, *args, timeout=GIT_TIMEOUT_SECS):
         return False, str(e)
     if r.returncode != 0:
         return False, (r.stderr or r.stdout).strip() or f"git {args[0]} failed"
+    if args[0] in ("fetch", "checkout"):
+        # Git leaves this to the kernel, which takes up to 30 s: a power cut
+        # in that time left empty program files and a broken repository, and
+        # a receiver that could not start (emulated Pi, 22 Dec 2026).
+        os.sync()
     return True, r.stdout.strip()
 
 

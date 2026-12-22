@@ -40,6 +40,23 @@ class CardTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("agc_table.py does not compile", why)
 
+    def test_an_update_is_on_the_card_before_it_goes_on(self):
+        repo = os.path.join(tempfile.mkdtemp(), "r")
+        g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, *a],
+                                      check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        g("commit", "-q", "--allow-empty", "-m", "a")
+        real, calls = os.sync, []
+        updater.os.sync = lambda: calls.append(1)
+        try:
+            self.assertTrue(updater.git(repo, "rev-parse", "HEAD")[0])
+            self.assertEqual(len(calls), 0)
+            self.assertTrue(updater.git(repo, "fetch", repo, "HEAD")[0])
+            self.assertTrue(updater.git(repo, "checkout", "--force", "-B", "b", "FETCH_HEAD")[0])
+            self.assertEqual(len(calls), 2)
+        finally:
+            os.sync = real
+
     def test_roots_programs_leave_nothing_in_the_checkout(self):
         env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
         for name in ("lynx_setup.py", "lynx_wifi.py", "join_hub.py"):
