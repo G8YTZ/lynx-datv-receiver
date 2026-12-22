@@ -47,6 +47,9 @@ SRT_LATENCY="300"
 #HUB_NAME="rx-g4xyz"
 #SRT_PASSPHRASE=""
 #HUB_CONTROL_PORT="9930"
+# Lets the hub's page set this Remote Rx up as well (frequency, name,
+# Update). Its own key, separate from KEY, so either can be withdrawn.
+#HUB_KEY=""
 
 # Remote configuration. The repeater signs the settings it sends with
 # this key; enter the same key in Lynx's Config page, Remote Rx section.

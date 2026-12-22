@@ -132,7 +132,9 @@ def srt_target(host, port, latency_ms, streamid, passphrase=""):
     send as it. A repeater's own Lynx listens without one."""
     q = f"mode=caller&latency={int(latency_ms)}"
     if streamid:
-        q += "&streamid=" + quote(streamid, safe="")
+        # ':' left as it is: a hub reads "publish:rx-g4xyz", and
+        # srt-live-transmit passes the stream ID on without decoding it.
+        q += "&streamid=" + quote(streamid, safe=":")
     if passphrase:
         q += "&passphrase=" + quote(passphrase, safe="")
     return f"srt://{host}:{port}?{q}"

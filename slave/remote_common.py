@@ -397,11 +397,16 @@ class SettingsReceiver(threading.Thread):
             # way, under its own magic. Checked first: both parsers
             # reject anything that is not theirs, so order only decides
             # which does the rejecting.
-            cmd = updater.parse_command_packet(data, self.args.key)
+            # Signed with our own key (the repeater's Lynx) or the hub's:
+            # either may manage us, and each can be withdrawn on its own.
+            keys = getattr(self.args, "keys", None) or [self.args.key]
+            cmd = next((c for c in (updater.parse_command_packet(data, k) for k in keys)
+                        if c is not None), None)
             if cmd is not None:
                 self.handle_update(cmd, addr)
                 continue
-            st = parse_settings_packet(data, self.args.key)
+            st = next((t for t in (parse_settings_packet(data, k) for k in keys)
+                       if t is not None), None)
             if st is None:
                 continue
             if st["v"] <= self.args.settings_version:
@@ -449,6 +454,9 @@ def add_common_args(ap, sr_help: str):
                     default=DEFAULT_HUB_CONTROL_PORT,
                     help="the hub's control port for heartbeat and settings "
                          f"(default {DEFAULT_HUB_CONTROL_PORT})")
+    ap.add_argument("--hub-key", default="",
+                    help="a second key, given by the hub, so the hub's page "
+                         "can set this Remote Rx up too")
     ap.add_argument("--srt-passphrase", default="",
                     help="SRT passphrase: a hub gives each Remote Rx its own")
     ap.add_argument("--local", action="store_true",
@@ -477,6 +485,12 @@ def prepare(args, sr_units: str, tuner_kind: str):
     """
     args.sr_units = sr_units
     args.tuner_kind = tuner_kind
+    # Whoever may send us settings: the repeater's Lynx (KEY), the hub
+    # (HUB_KEY), or both. args.key stays "is there any key at all", which
+    # is what every source tests before listening for settings.
+    args.keys = [k for k in (args.key, getattr(args, "hub_key", "")) if k]
+    if not args.key and args.keys:
+        args.key = args.keys[0]
     if args.quality_port is None:
         args.quality_port = args.status_port - QUALITY_PORT_OFFSET
 

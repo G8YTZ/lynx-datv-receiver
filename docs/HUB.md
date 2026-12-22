@@ -3,7 +3,7 @@
 A hub (the BATC box running Lynx-Edge) lets a Remote Rx feed a repeater, and anyone watching, with no ports opened at the Remote Rx **or** at the repeater. Both ends call the hub:
 
 ```
-Remote Rx --SRT, its own port and passphrase--> hub <--SRT read:NAME-- Lynx (via the bridge)
+Remote Rx --SRT publish:NAME, its passphrase--> hub <--SRT read:NAME-- Lynx (via the bridge)
 Remote Rx --heartbeat, control port----------->  hub  ---heartbeat----> Lynx (subscribed by name)
 Remote Rx <--signed settings, Update-----------  hub  <--settings------ Lynx
 ```
@@ -12,7 +12,14 @@ The settings stay signed with the key the Remote Rx and its Lynx share. The hub 
 
 ## What the hub's owner gives you
 
-For each Remote Rx: its **name** on the hub (`rx-g4xyz`), its **port** (9901 to 9929 on the BATC box) and its **passphrase**. The hub's viewing port is 9900 and its control port 9930.
+A settings block from the hub's page, under the receiver: its **name** on the hub (`rx-g4xyz`), its **passphrase**, and a **hub key** if the hub's page is to manage it. Every receiver calls the same port (9901 on the BATC box); the viewing port is 9900 and the control port 9930.
+
+## Managed from the hub, or from a repeater's Lynx
+
+- **From the hub's page** (the simplest): tick *Manage it from here* there, and put the `HUB_KEY` line in the Remote Rx's conf. Frequency, symbol rate, name, locator, SRT latency and Update are then set on the hub's page. No Lynx is needed at all, though any Lynx can still watch it (`read:NAME`) and subscribe to its heartbeat.
+- **From a repeater's Lynx:** the bridge below, with the settings signed by `KEY` as they always were.
+
+The Remote Rx trusts both keys, so either can be withdrawn on its own. Settings carry a version, and the hub's are the time they were saved, so the newest change wins: manage each receiver from one place.
 
 ## At the Remote Rx
 
@@ -24,10 +31,11 @@ TRANSPORT="srt"
 SRT_PORT="9901"
 HUB_NAME="rx-g4xyz"
 SRT_PASSPHRASE="the passphrase"
-#HUB_CONTROL_PORT="9930"
+HUB_CONTROL_PORT="9930"
+HUB_KEY="the hub key"          # only if the hub's page manages it
 ```
 
-Keep `KEY` as it is: that's what the Lynx at the repeater signs its settings with. Then `sudo systemctl restart lynx-slave`. On the hub's page the receiver shows as connected, with its heartbeat (frequency, callsign, site).
+Keep `KEY` as it is: that's what a repeater's Lynx signs its settings with. Then `sudo systemctl restart lynx-slave`. On the hub's page the receiver shows as connected, with its heartbeat (frequency, callsign, site).
 
 ## At the Lynx that manages it
 
