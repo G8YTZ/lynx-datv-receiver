@@ -174,7 +174,12 @@ def smoke_test(slave_dir, log=print):
     pys = sorted(f for f in os.listdir(slave_dir) if f.endswith(".py"))
     for name in pys:
         try:
-            subprocess.run(["python3", "-m", "py_compile",
+            # Compiled in memory, writing nothing: py_compile saves its
+            # result in __pycache__, and on the first plug-and-play cards
+            # root had made that directory, so every Update was refused
+            # with "Permission denied" (22 Dec 2026).
+            subprocess.run(["python3", "-c", "import sys; p = sys.argv[1]; "
+                            "compile(open(p, 'rb').read(), p, 'exec')",
                             os.path.join(slave_dir, name)],
                            capture_output=True, text=True, timeout=60,
                            check=True)
