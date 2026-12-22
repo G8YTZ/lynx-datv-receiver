@@ -6,7 +6,10 @@ set -euo pipefail
 : "${LYNX_BRANCH:?}" "${LYNX_HUB:?}"
 [ -f /tmp/ca.pem ] && export CURL_CA_BUNDLE=/tmp/ca.pem GIT_SSL_CAINFO=/tmp/ca.pem
 aptopt=()
-[ -f /tmp/ca.pem ] && aptopt=(-o Acquire::https::CAInfo=/tmp/ca.pem)
+if [ -f /tmp/ca.pem ]; then
+    aptopt=(-o Acquire::https::CAInfo=/tmp/ca.pem)
+    sed -i.build 's|http://|https://|' /etc/apt/sources.list.d/*.sources    # put back at the end
+fi
 
 apt-get "${aptopt[@]}" -qq update
 apt-get "${aptopt[@]}" -qq -y install --no-install-recommends \
@@ -14,7 +17,8 @@ apt-get "${aptopt[@]}" -qq -y install --no-install-recommends \
     network-manager dnsmasq-base nftables iw rfkill avahi-daemon sudo </dev/null
 
 # The user everything runs as. No password, so nobody can log in with one.
-id pi >/dev/null 2>&1 || useradd -m -s /bin/bash pi
+id pi >/dev/null 2>&1 || useradd -m pi
+usermod -s /bin/bash pi
 usermod -aG video,plugdev,netdev,audio pi
 passwd -l pi >/dev/null
 
@@ -80,9 +84,6 @@ echo '127.0.1.1 lynx-rx' >> /etc/hosts
 systemctl disable userconfig.service 2>/dev/null || true
 systemctl mask userconfig.service
 if [ -d /etc/cloud ]; then touch /etc/cloud/cloud-init.disabled; fi
-# Wi-Fi stays off in Raspberry Pi OS until it is told a country.
-grep -q cfg80211.ieee80211_regdom /boot/firmware/cmdline.txt \
-    || sed -i '1s/$/ cfg80211.ieee80211_regdom=GB/' /boot/firmware/cmdline.txt
 
 cat > /etc/lynx-card <<INFO
 Lynx plug-and-play Remote Rx card
@@ -94,6 +95,7 @@ INFO
 
 echo "== Nothing of this machine left behind"
 apt-get clean
+for f in /etc/apt/sources.list.d/*.build; do [ ! -e "$f" ] || mv "$f" "${f%.build}"; done
 rm -rf /var/lib/apt/lists/* /root/.bash_history /home/pi/.bash_history /home/pi/.gitconfig
 rm -f /etc/ssh/ssh_host_*
 echo uninitialized > /etc/machine-id
