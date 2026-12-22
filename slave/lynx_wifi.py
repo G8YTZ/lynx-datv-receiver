@@ -273,7 +273,7 @@ def fresh_call():
             break
         time.sleep(1)
     try:
-        subprocess.run(["pkill", "-x", "srt-live-transmit"], capture_output=True)
+        subprocess.run(["pkill", "-f", "^srt-live-transmit udp://127.0.0.1:"], capture_output=True)   # -x: names cut to 15 characters
     except OSError:
         pass
 
