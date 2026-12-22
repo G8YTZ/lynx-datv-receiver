@@ -4,7 +4,8 @@
 #   sudo slave/card/build-card.sh [output.img.xz]
 #
 # On any Linux machine with loop devices: a 64-bit ARM one, or another with
-# qemu-user-static. It takes the current Raspberry Pi OS Lite (64-bit),
+# qemu-user-static, whose binfmt entry needs the C flag so that sudo works
+# inside the image (sed 's/:[A-Z]*$/:POCF/' on its binfmt.d line). It takes the current Raspberry Pi OS Lite (64-bit),
 # checks its checksum, and runs slave/card/in-image.sh inside it, which
 # uses the ordinary slave/install.sh. Then it packs the result.
 #

@@ -1,6 +1,6 @@
 # The plug-and-play Remote Rx card
 
-An image to flash onto a microSD card (8 GB or larger) for a Raspberry Pi Zero 2 W with a Minitiouner. The person at the site needs a phone and nothing else.
+An image to flash onto a microSD card (8 GB or larger) for a Raspberry Pi Zero 2 W with a Minitiouner, a USB PicoTuner or a Knucker: it works out which is plugged in. The person at the site needs a phone and nothing else.
 
 ## Making a card
 
@@ -8,7 +8,7 @@ Raspberry Pi Imager: **Device** Raspberry Pi Zero 2 W, **Operating system** *Use
 
 ## At the site
 
-1. Card in, Minitiouner connected, power on. Within about three minutes a Wi-Fi called **Lynx-Rx-AB12** appears (the last four characters are this receiver's own).
+1. Card in, tuner connected, power on. Within about three minutes a Wi-Fi called **Lynx-Rx-AB12** appears (the last four characters are this receiver's own).
 2. Join it with a phone. The set-up page opens by itself; if it doesn't, open `http://4.3.2.1`.
 3. Choose the site's Wi-Fi and type its password. Town and locator are optional.
 4. The set-up Wi-Fi goes away. If it stays away, that's all. If it comes back, join it again: the page says what went wrong.
@@ -30,6 +30,8 @@ On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and wa
 - The hub's **Update** updates the set-up page too.
 
 The set-up Wi-Fi is open, so that a phone can join it with nothing to look up. A Wi-Fi password sent over it could be picked up by someone listening nearby in that moment.
+
+A Knucker needs one thing more, which happens by itself: its driver is fetched from the BATC once the receiver is online, about a minute after the first start with a Knucker plugged in.
 
 ## Looking inside
 

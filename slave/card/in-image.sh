@@ -5,14 +5,13 @@
 set -euo pipefail
 : "${LYNX_BRANCH:?}" "${LYNX_HUB:?}"
 [ -f /tmp/ca.pem ] && export CURL_CA_BUNDLE=/tmp/ca.pem GIT_SSL_CAINFO=/tmp/ca.pem
-aptopt=()
 if [ -f /tmp/ca.pem ]; then
-    aptopt=(-o Acquire::https::CAInfo=/tmp/ca.pem)
+    echo 'Acquire::https::CAInfo "/tmp/ca.pem";' > /etc/apt/apt.conf.d/99build
     sed -i.build 's|http://|https://|' /etc/apt/sources.list.d/*.sources    # put back at the end
 fi
 
-apt-get "${aptopt[@]}" -qq update
-apt-get "${aptopt[@]}" -qq -y install --no-install-recommends \
+apt-get -qq update
+apt-get -qq -y install --no-install-recommends \
     srt-tools git make gcc libc6-dev libusb-1.0-0-dev libasound2-dev \
     network-manager dnsmasq-base nftables iw rfkill avahi-daemon sudo </dev/null
 
@@ -29,9 +28,14 @@ slave=/home/pi/lynx-datv-receiver/slave
 [ -f "$slave/lynx_setup.py" ] || { echo "$LYNX_BRANCH has no lynx_setup.py: a card from it would have no set-up page" >&2; exit 1; }
 
 # The ordinary installer, which wants the normal user and sudo.
-echo 'pi ALL=(ALL) NOPASSWD:SETENV: ALL' > /etc/sudoers.d/lynx-build
+printf 'pi ALL=(ALL) NOPASSWD:SETENV: ALL\nDefaults env_keep += "https_proxy http_proxy"\n' > /etc/sudoers.d/lynx-build
+sudo -u pi sudo -n true || { echo "sudo doesn't work in the image: see build-card.sh about binfmt" >&2; exit 1; }
 sudo -u pi env HOME=/home/pi ${GIT_SSL_CAINFO:+GIT_SSL_CAINFO="$GIT_SSL_CAINFO"} ${https_proxy:+https_proxy="$https_proxy"} \
-    bash "$slave/install.sh"
+    bash "$slave/install.sh" --picotuner --knucker
+# One card for a Minitiouner, a USB PicoTuner or a Knucker. The Knucker's
+# closed driver isn't ours to pass on: lynx_setup.py fetches it from the BATC
+# when a Knucker is plugged in. Only the libraries it needs stay here.
+rm -rf /home/pi/knucker
 rm -f /etc/sudoers.d/lynx-build /etc/sudoers.d/010_pi-nopasswd
 
 # This card's own conf. No KEY (each receiver makes its own at first start)
@@ -95,6 +99,7 @@ INFO
 
 echo "== Nothing of this machine left behind"
 apt-get clean
+rm -f /etc/apt/apt.conf.d/99build
 for f in /etc/apt/sources.list.d/*.build; do [ ! -e "$f" ] || mv "$f" "${f%.build}"; done
 rm -rf /var/lib/apt/lists/* /root/.bash_history /home/pi/.bash_history /home/pi/.gitconfig
 rm -f /etc/ssh/ssh_host_*

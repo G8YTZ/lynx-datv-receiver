@@ -174,6 +174,39 @@ def ssh_key(src="/boot/firmware/authorized_keys", home="/home/pi"):
     log("SSH is on, for the key on the card")
 
 
+KNUCKER = "/home/pi/knucker/CombiTunerExpress"
+KNUCKER_URL = ("https://raw.githubusercontent.com/BritishAmateurTelevisionClub/"
+               "ryde-build/master/configs/dvbt/CombiTunerExpress")
+
+
+def knucker_driver():
+    """The Knucker's driver is the BATC's own closed binary, so it isn't in
+    an image anyone can download: it is fetched from them the first time a
+    Knucker is found plugged in. True when there is nothing left to do."""
+    if os.path.exists(KNUCKER):
+        return True
+    ok, kind = run(sys.executable, os.path.join(HERE, "detect_tuner.py"))
+    if kind != "knucker":
+        return True
+    log("a Knucker is plugged in: fetching its driver")
+    tmp = KNUCKER + ".tmp"
+    run("install", "-d", "-o", "pi", "-g", "pi", os.path.dirname(KNUCKER))
+    ok, out = run("curl", "-fsSL", "--max-time", "120", "-o", tmp, KNUCKER_URL, timeout=150)
+    try:
+        with open(tmp, "rb") as f:
+            ok = ok and f.read(4) == b"\x7fELF"
+    except OSError:
+        ok = False
+    if not ok:
+        log(f"couldn't fetch the Knucker's driver, trying again later: {out}")
+        return False
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, KNUCKER)
+    if lynx_wifi.conf_value("HUB_NAME"):
+        run("systemctl", "restart", "lynx-slave")
+    return True
+
+
 # ---------------------------------------------------------------- the Wi-Fi
 def known():
     """Networks this receiver has been given: profile -> {ssid, priority}."""
@@ -257,6 +290,7 @@ class Setup:
         self.net_checked = 0
         self.net_ok = False
         self.joiner = Joiner()
+        self.driver_at = 0                      # when to look for a Knucker next
 
     # -------------------------------------------------- its own Wi-Fi
     def start_ap(self):
@@ -400,6 +434,8 @@ class Setup:
             led("default-on" if joined and lynx_wifi.now_ok() else "heartbeat")
             if not joined:
                 self.joiner.keep_asking()
+            if now > self.driver_at:
+                self.driver_at = now + (300 if knucker_driver() else 60)
             return
         self.net_ok = self.net_ok and up
         if self.down_since is None:

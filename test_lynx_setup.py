@@ -131,6 +131,7 @@ class SetupTest(unittest.TestCase):
         self._sleep, time.sleep = time.sleep, lambda s: None
         ls.REACH_SECS = 0.2
         self.s = ls.Setup("lynx-rx-ab12")
+        ls.knucker_driver = lambda: True
         self.asked = []
         self.s.joiner.keep_asking = lambda: self.asked.append(1)
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ls.handler(self.s))
