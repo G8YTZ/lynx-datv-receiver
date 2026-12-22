@@ -38,6 +38,16 @@ TRANSPORT="srt"
 # SRT latency in ms: about four round trips. 300 suits most broadband.
 SRT_LATENCY="300"
 
+# Through a hub (the BATC box) instead of straight to the repeater.
+# Nothing needs opening at either end: this Remote Rx calls the hub, and
+# so does the Lynx that manages it. The hub's owner gives you all three:
+# set LYNX_HOST to the hub's address, SRT_PORT to this receiver's own
+# port there, and fill these in. Leave HUB_NAME empty to go straight to
+# the repeater as before.
+#HUB_NAME="rx-g4xyz"
+#SRT_PASSPHRASE=""
+#HUB_CONTROL_PORT="9930"
+
 # Remote configuration. The repeater signs the settings it sends with
 # this key; enter the same key in Lynx's Config page, Remote Rx section.
 # install.sh makes one if there is none. Settings received are kept in

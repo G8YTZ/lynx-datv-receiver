@@ -82,6 +82,16 @@ AUDIO_STREAM_TYPES = {
 # without asking twice.
 STREAM_TYPES = {**VIDEO_STREAM_TYPES, **AUDIO_STREAM_TYPES}
 
+# Through a hub (the BATC box) rather than straight to the repeater:
+# the hub can't call us and can't call the repeater's Lynx either, so
+# both call the hub. Our heartbeat goes to its control port with a first
+# line naming us, the hub passes it to whichever Lynx has subscribed to
+# us, and that Lynx's settings come back the same way, to the socket the
+# heartbeat left from. They are signed with our key exactly as before:
+# the hub never holds it, so it can pass them on but not forge them.
+HUB_MAGIC = "LXH1"
+DEFAULT_HUB_CONTROL_PORT = 9930
+
 # Remote configuration. The repeater answers our heartbeat with our
 # settings when we are running an older version; we check its signature
 # with the key shared at install, save them so a power cut brings us
@@ -298,6 +308,17 @@ class StatusSender(threading.Thread):
         #
         # Cheap: two small reads from /proc and sysfs, no subprocess.
         # See net_info.py for why it is not `iw`.
+        # Through a hub: both lines to its control port, each headed
+        # with what it is and whose. Straight to the repeater: two ports.
+        hub = getattr(self.args, "hub_name", "")
+        if hub:
+            status_to = quality_to = (self.args.host, self.args.hub_control_port)
+            status_head = f"{HUB_MAGIC} status {hub}\n"
+            quality_head = f"{HUB_MAGIC} quality {hub}\n"
+        else:
+            status_to = (self.args.host, self.args.status_port)
+            quality_to = (self.args.host, self.args.quality_port)
+            status_head = quality_head = ""
         while self.running:
             snap = self.tuner.snapshot()
             rx = build_status_line(snap, self.args.freq)
@@ -305,8 +326,7 @@ class StatusSender(threading.Thread):
             payload += ("\n" + cfg_line + "\n" + ver_line + "\n" + tun_line
                         + "\n" + net_info.heartbeat_line())
             try:
-                sock.sendto((payload + "\n").encode(),
-                            (self.args.host, self.args.status_port))
+                sock.sendto((status_head + payload + "\n").encode(), status_to)
                 self.sent += 1
                 # Second port, same thread and same cadence. A
                 # separate thread would let the two drift apart, and
@@ -315,8 +335,8 @@ class StatusSender(threading.Thread):
                 # not there.
                 quality = self.quality_builder(snap)
                 if quality:
-                    sock.sendto((quality + "\n").encode(),
-                                (self.args.host, self.args.quality_port))
+                    sock.sendto((quality_head + quality + "\n").encode(),
+                                quality_to)
             except OSError as e:
                 # Never fatal. A Remote Rx whose link is down keeps
                 # trying: it is the end nobody can reach to restart
@@ -422,6 +442,15 @@ def add_common_args(ap, sr_help: str):
                          "the repeater; without it this Remote Rx is "
                          "configured locally only")
     ap.add_argument("--settings-file", default=DEFAULT_SETTINGS_FILE)
+    ap.add_argument("--hub-name", default="",
+                    help="through a hub (the BATC box): this Remote Rx's "
+                         "name there, e.g. rx-g4xyz. host is then the hub")
+    ap.add_argument("--hub-control-port", type=int,
+                    default=DEFAULT_HUB_CONTROL_PORT,
+                    help="the hub's control port for heartbeat and settings "
+                         f"(default {DEFAULT_HUB_CONTROL_PORT})")
+    ap.add_argument("--srt-passphrase", default="",
+                    help="SRT passphrase: a hub gives each Remote Rx its own")
     ap.add_argument("--local", action="store_true",
                     help="running on the receiver itself, from the "
                          "receiver's checkout: remote updates are refused "

@@ -1,0 +1,18 @@
+[Unit]
+# One per Remote Rx managed through a hub. A user service, like lynx.service:
+#   cp ~/lynx/lynx-hub-bridge@.service ~/.config/systemd/user/
+#   systemctl --user enable --now lynx-hub-bridge@rx-g4xyz
+# reads ~/.config/lynx-hub-bridge/rx-g4xyz.conf. See docs/HUB.md.
+Description=Lynx hub bridge for %i
+After=lynx.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/lynx-hub-bridge/%i.conf
+ExecStart=/usr/bin/python3 -u %h/lynx/lynx_hub_bridge.py --hub ${HUB} --name %i --control-port ${CONTROL_PORT} --view-port ${VIEW_PORT} --status-port ${STATUS_PORT} --srt-port ${SRT_PORT} --loopback ${LOOPBACK} --quiet
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

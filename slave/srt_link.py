@@ -123,23 +123,32 @@ class AlignerThread(threading.Thread):
                     pass   # nothing listening yet: srt-live-transmit restarting
 
 
-def srt_target(host, port, latency_ms, streamid):
+def srt_target(host, port, latency_ms, streamid, passphrase=""):
     """The caller URI. streamid carries the Slave's name for the
-    repeater's logs; the port is what identifies the Slave."""
+    repeater's logs; the port is what identifies the Slave.
+
+    passphrase: for a hub (the BATC box), where each Remote Rx calls a
+    port of its own with a passphrase of its own, so nobody else can
+    send as it. A repeater's own Lynx listens without one."""
     q = f"mode=caller&latency={int(latency_ms)}"
     if streamid:
         q += "&streamid=" + quote(streamid, safe="")
+    if passphrase:
+        q += "&passphrase=" + quote(passphrase, safe="")
     return f"srt://{host}:{port}?{q}"
 
 
 class SrtSender(threading.Thread):
     """Keeps srt-live-transmit running, restarting it whenever it exits."""
 
-    def __init__(self, host, port, latency_ms, streamid, stop):
+    def __init__(self, host, port, latency_ms, streamid, stop, passphrase=""):
         super().__init__(daemon=True, name="srt-sender")
         self.cmd = ["srt-live-transmit",
                     f"udp://127.0.0.1:{ALIGNED_LOCAL_PORT}",
-                    srt_target(host, port, latency_ms, streamid)]
+                    srt_target(host, port, latency_ms, streamid, passphrase)]
+        # What the journal shows: never the passphrase itself.
+        self.shown = srt_target(host, port, latency_ms, streamid,
+                                "***" if passphrase else "")
         self.stop = stop
         self.proc = None
         self.starts = 0
@@ -147,7 +156,7 @@ class SrtSender(threading.Thread):
     def run(self):
         while not self.stop.is_set():
             self.starts += 1
-            print(f"[srt] calling {self.cmd[2]}")
+            print(f"[srt] calling {self.shown}")
             try:
                 # Its messages are read here and passed to the journal:
                 # connect, disconnect and errors are exactly what a remote

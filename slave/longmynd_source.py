@@ -467,7 +467,8 @@ def main():
     if args.transport == "srt":
         srt_link.AlignerThread(stop).start()
         sender = srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
-                                    args.name, stop)
+                                    args.name, stop,
+                                    passphrase=args.srt_passphrase)
         sender.start()
 
     # TS straight to the repeater rather than to localhost and forwarded.
