@@ -57,7 +57,9 @@ if [ ! -x "$lm_dir/longmynd" ]; then
     if [ ! -d "$lm_dir" ]; then
         git clone --depth 1 https://github.com/BritishAmateurTelevisionClub/longmynd.git "$lm_dir"
     fi
-    make -C "$lm_dir"
+    # LYNX_COPT: for a build on another machine than the one it will run on
+    # (slave/card), because the Makefile's own flags are for this processor.
+    make -C "$lm_dir" ${LYNX_COPT:+COPT="$LYNX_COPT"}
 fi
 # Lets Longmynd open the Minitiouner without root. Takes effect the next
 # time the Minitiouner is plugged in (or after a reboot).
@@ -209,7 +211,7 @@ if [ "$pico_wanted" = true ] && [ ! -x "$pico_dir/longmynd" ]; then
         fi
         cp -r "$tmp/ryde/longmynd" "$pico_dir"
         rm -rf "$tmp"
-        make -C "$pico_dir"
+        make -C "$pico_dir" ${LYNX_COPT:+COPT="$LYNX_COPT"}
     fi
 fi
 # Ryde's own udev rule names all three product strings - the

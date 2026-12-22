@@ -57,6 +57,7 @@ the repeater.
 import argparse
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -131,6 +132,58 @@ LOCKED_STATES = {3, 4}
 
 STATUS_RE = re.compile(r"^\$(\d+),(.*)$")
 
+# How long a run of Longmynd must last to count as working: with a tuner
+# that can't be used it stops within a second or two.
+SETTLED_SECS = 15.0
+
+
+def why_stopped(rc: int, errors: str) -> str:
+    """What to tell the hub's page when Longmynd stops, in words for whoever
+    looks after the receiver. The journal has the detail, but a card made
+    ready to use has no way in to read it."""
+    if rc == -signal.SIGILL:
+        return "its tuner driver was built for a different processor"
+    if "NIM powered" in errors:
+        return "the tuner's USB answers but the tuner doesn't: check its DC supply"
+    if "Unable to open device" in errors:
+        return "no tuner found on USB"
+    last = errors.strip().splitlines()[0] if errors.strip() else ""
+    return f"the tuner driver stopped (code {rc})" + (f": {last[:60]}" if last else "")
+
+
+def rebuild(directory: str, stopping) -> bool:
+    """Compile Longmynd again, on this very machine. Its Makefile builds for
+    the processor it is built on, so a copy built elsewhere (the first
+    ready-made cards, 22 Dec 2026) can hold instructions this one hasn't
+    got, and dies of the first of them. In a copy, and the program moved
+    into place only when it is whole, so a power cut costs nothing."""
+    work = directory.rstrip("/") + ".build"
+    try:
+        shutil.rmtree(work, ignore_errors=True)
+        # Only what a build needs: never the status pipe, which would block.
+        os.makedirs(work)
+        for f in os.listdir(directory):
+            if f == "Makefile" or f.endswith((".c", ".h")):
+                shutil.copy(os.path.join(directory, f), work)
+        p = subprocess.Popen(["nice", "make", "-C", work, "longmynd"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        end = time.time() + 1200
+        while p.poll() is None:
+            if stopping() or time.time() > end:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            time.sleep(0.5)
+        if p.returncode != 0:
+            return False
+        os.replace(os.path.join(work, "longmynd"), os.path.join(directory, "longmynd"))
+        return True
+    except OSError as e:
+        print(f"[tuner] rebuilding: {e}", file=sys.stderr)
+        return False
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 class TunerState:
     """What Longmynd has most recently said.
 
@@ -140,6 +193,7 @@ class TunerState:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self.fault = ""             # why there is no tuner, for the heartbeat
         self.state = 0
         self.frequency_khz = 0
         self.symbol_rate = 0
@@ -538,7 +592,8 @@ def main():
                          lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
 
     last_reported = None
-    seen_errors = {"last": None}
+    seen_errors = {"last": None, "now": ""}
+    rebuild_at = 0.0
     while not stopping:
         started = time.time()
         print("[tuner] starting longmynd")
@@ -557,12 +612,16 @@ def main():
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
                                 text=True, errors="replace")
-        threading.Thread(target=_forward_errors, args=(proc, seen_errors),
-                         daemon=True).start()
+        seen_errors["now"] = ""
+        reader = threading.Thread(target=_forward_errors, args=(proc, seen_errors),
+                                  daemon=True)
+        reader.start()
 
         last_searching = 0.0
         while proc.poll() is None and not stopping:
             snap = tuner.snapshot()
+            if tuner.fault and time.time() - started > SETTLED_SECS:
+                tuner.fault = ""
             now = (snap["locked"], snap["callsign"])
             if now != last_reported:
                 if snap["locked"]:
@@ -595,8 +654,23 @@ def main():
         tuner.clear_signal()
         last_reported = None
         ran = time.time() - started
+        reader.join(2)
+        tuner.fault = why_stopped(proc.returncode, seen_errors["now"])
         print(f"[tuner] longmynd exited (rc={proc.returncode}) after {ran:.0f}s "
               f"- restarting in {RESTART_DELAY_SECS:.0f}s")
+        if proc.returncode == -signal.SIGILL and time.time() >= rebuild_at:
+            rebuild_at = time.time() + 3600
+            print("[tuner] this longmynd was built for another processor: "
+                  "building it again here, which takes some minutes")
+            tuner.fault = ("its tuner driver was built for a different processor: "
+                           "building it again, a few minutes")
+            if rebuild(args.longmynd_dir, lambda: stopping):
+                print("[tuner] rebuilt")
+                continue
+            tuner.fault = ("its tuner driver was built for a different processor, "
+                           "and building it again failed")
+            if not stopping:
+                print("[tuner] rebuilding it failed: trying again in an hour")
         time.sleep(RESTART_DELAY_SECS)
 
     print(f"\nStopped. {status.sent} heartbeats sent.")
@@ -617,6 +691,7 @@ def _forward_errors(proc, seen):
             line = line.rstrip()
             if line.startswith("ERROR"):
                 lines.append(line)
+                seen["now"] = "\n".join(lines[:20])
     except Exception:
         return
     key = "\n".join(lines)

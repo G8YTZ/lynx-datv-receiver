@@ -467,6 +467,12 @@ class StatusSender(threading.Thread):
             upd = update_line()
             if upd:
                 payload += "\n" + upd
+            # "FLT <message, %-encoded>": why the tuner isn't working, only
+            # while it isn't. Without it a driver that never starts looks the
+            # same at the other end as a quiet band (22 Dec 2026).
+            fault = getattr(self.tuner, "fault", "")
+            if fault:
+                payload += "\n" + f"FLT {quote(fault[:120], safe='')}"
             try:
                 sock.sendto((status_head + payload + "\n").encode(), status_to)
                 self.sent += 1

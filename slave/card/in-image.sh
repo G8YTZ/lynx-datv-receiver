@@ -49,8 +49,22 @@ printf 'pi ALL=(ALL) NOPASSWD:SETENV: ALL\nDefaults env_keep += "https_proxy htt
 sudo -u pi sudo -n true || { echo "sudo doesn't work in the image: see build-card.sh about binfmt" >&2; exit 1; }
 # No udev runs in here, and the card's own reads the rules when it starts.
 ln -s /bin/true /usr/local/sbin/udevadm
-sudo -u pi env HOME=/home/pi SYSTEMD_OFFLINE=1 ${GIT_SSL_CAINFO:+GIT_SSL_CAINFO="$GIT_SSL_CAINFO"} ${https_proxy:+https_proxy="$https_proxy"} \
+# Longmynd's Makefile builds for the processor it finds, which in here is the
+# build machine's: the first card's stopped with an illegal instruction.
+sudo -u pi env HOME=/home/pi SYSTEMD_OFFLINE=1 LYNX_COPT="-O3 -mcpu=cortex-a53 -funsafe-math-optimizations" ${GIT_SSL_CAINFO:+GIT_SSL_CAINFO="$GIT_SSL_CAINFO"} ${https_proxy:+https_proxy="$https_proxy"} \
     bash "$slave/install.sh" --picotuner --knucker
+# The built files, not just the flags: nothing a Cortex-A53 hasn't got
+# (scalable vectors, the newer atomics, pointer authentication).
+for f in /home/pi/longmynd/longmynd /home/pi/longmynd-pico/longmynd; do
+    [ -x "$f" ] || { echo "$f wasn't built" >&2; exit 1; }
+    objdump -d "$f" > /tmp/dis
+    [ "$(wc -l < /tmp/dis)" -gt 5000 ] || { echo "couldn't read $f" >&2; exit 1; }
+    if grep -E '\s(z[0-9]+\.[bhsdq]|p[0-9]+[./]|\{z[0-9]+|(cas|swp|ld(add|clr|set|eor|[su]max|[su]min)|st(add|clr|set|eor))[abhlp]*\s|reta[ab]|blraa|braa|ldraa|irg\s|ldapr)' /tmp/dis | head -5 | grep .; then
+        echo "$f has instructions a Zero 2 W's processor doesn't" >&2; exit 1
+    fi
+done
+rm -f /tmp/dis
+grep -q 'USB <-> NIM tuner' /etc/udev/rules.d/minitiouner.rules && grep -q 'BATC PicoTuner' /etc/udev/rules.d/minitiouner.rules
 # One card for a Minitiouner, a USB PicoTuner or a Knucker. The Knucker's
 # closed driver isn't ours to pass on: lynx_setup.py fetches it from the BATC
 # when a Knucker is plugged in. Only the libraries it needs stay here.
@@ -58,10 +72,12 @@ rm -rf /home/pi/knucker
 rm -f /usr/local/sbin/udevadm /etc/sudoers.d/lynx-build /etc/sudoers.d/010_pi-nopasswd
 
 # This card's own conf. No KEY (each receiver makes its own at first start)
-# and no frequency: the hub's page gives it one with Approve.
+# The frequency is what the hub's page offers at Approve (Justin, 22 Dec 2026).
 cat > /etc/lynx-slave.conf <<CONF
 # Lynx Remote Rx, plug-and-play card. Filled in when the hub approves it.
 LYNX_HOST=""
+FREQ="437000"
+SR="333"
 NAME=""
 LOCATOR=""
 TRANSPORT="srt"
