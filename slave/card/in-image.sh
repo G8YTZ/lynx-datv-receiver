@@ -91,6 +91,10 @@ sed -i '/^127\.0\.1\.1/d' /etc/hosts
 echo '127.0.1.1 lynx-rx' >> /etc/hosts
 systemctl disable userconfig.service 2>/dev/null || true
 systemctl mask userconfig.service
+# At its first start systemd enables every service the image left disabled,
+# SSH among them, unless it is told not to: what is enabled here is all.
+mkdir -p /etc/systemd/system-preset
+echo 'disable *' > /etc/systemd/system-preset/00-lynx.preset
 if [ -d /etc/cloud ]; then touch /etc/cloud/cloud-init.disabled; fi
 
 cat > /etc/lynx-card <<INFO

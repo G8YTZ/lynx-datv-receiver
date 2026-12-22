@@ -230,11 +230,11 @@ def known():
     return {n: p for n, p in lynx_wifi.wifi_profiles().items() if n != TRYING}
 
 
-def scan(rescan=True):
-    """Networks in range, strongest first. The Zero 2 W only sees 2.4 GHz."""
-    if rescan:
-        run("nmcli", "device", "wifi", "rescan")
-        time.sleep(6)
+def scan(tries=3):
+    """Networks in range, strongest first. The Zero 2 W only sees 2.4 GHz.
+    Tried again if there are none: the radio may have only just started."""
+    run("nmcli", "device", "wifi", "rescan")
+    time.sleep(6)
     best = {}
     for line in lynx_wifi.nmcli("-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list",
                                 "--rescan", "no").splitlines():
@@ -244,6 +244,8 @@ def scan(rescan=True):
         sig = int(f[1]) if f[1].isdigit() else 0
         if f[0] not in best or sig > best[f[0]]["signal"]:
             best[f[0]] = {"ssid": f[0], "signal": sig, "security": f[2]}
+    if not best and tries > 1:
+        return scan(tries - 1)
     return sorted(best.values(), key=lambda n: -n["signal"])
 
 
@@ -668,16 +670,17 @@ def status_page(s):
 def checked_form(f):
     """The form as a request, or ValueError with what to tell the person."""
     get = lambda k: (f.get(k) or [""])[0]
-    code = ""
+    code, hub = "", {}
     if get("code").strip() or get("just_code"):
         try:
-            code = join_hub.read_join_code(get("code"))[2]
+            host, port, code = join_hub.read_join_code(get("code"))
         except ValueError:
             raise ValueError("That Enigma code isn’t right. Check it against the one you were sent.") from None
+        hub = {"LYNX_HOST": host, "HUB_CONTROL_PORT": str(port)}     # so reaches() can ask it
     elif not join_code():
         raise ValueError("Type the Enigma code you were sent.")
     if get("just_code"):
-        return {"ssid": "", "psk": "", "code": code, "about": {}}
+        return {"ssid": "", "psk": "", "code": code, "about": hub}
     ssid = get("ssid") or get("other")
     psk = get("psk")
     if not ssid or len(ssid.encode()) > 32 or any(ord(c) < 32 for c in ssid):
@@ -689,7 +692,7 @@ def checked_form(f):
     if loc and not re.fullmatch(r"[A-Ra-r]{2}[0-9]{2}[A-Xa-x]{2}", loc):
         raise ValueError("A locator is 6 characters, like JO01AJ. You can leave it empty.")
     return {"ssid": ssid, "psk": psk, "code": code,
-            "about": {k: v for k, v in (("NAME", town), ("LOCATOR", loc.upper())) if v}}
+            "about": {**hub, **{k: v for k, v in (("NAME", town), ("LOCATOR", loc.upper())) if v}}}
 
 
 def handler(s):
