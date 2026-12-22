@@ -459,7 +459,8 @@ def rescue(st):
     nxt = next((n for n in candidates if n != cur and n not in tried), None)
     if nxt is None:
         tried, nxt = [], next(n for n in candidates if n != cur)
-    log(f"no hub for {quiet:.0f}s on '{cur or 'no Wi-Fi'}': trying '{nxt}' ({profiles[nxt]['ssid']})")
+    log((f"'{cur}' hasn't reached the hub in {now - st.get('switched_at', now):.0f}s since switching to it" if trial
+          else f"no hub for {quiet:.0f}s on '{cur or 'no Wi-Fi'}'") + f": trying '{nxt}' ({profiles[nxt]['ssid']})")
     st["tried"] = tried + [nxt]
     st["switched_at"] = now
     was = profiles.get(cur, {}).get("ssid") if cur else None
