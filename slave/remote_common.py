@@ -118,16 +118,19 @@ def wifi_stream(key: str, nonce: bytes, n: int) -> bytes:
 
 
 def wifi_line(path: str = "/dev/shm/lynx-wifi-status"):
-    """"WIFI <version> <network now> <networks from the hub, comma separated>",
-    names %-encoded, "-" for none: what lynx-wifi last found. None without it."""
+    """"WIFI <version> <network now> <known networks> <preferred> <in range>",
+    names %-encoded, "-" for none, known networks comma separated, in range
+    as name:dBm (known networks only). What lynx-wifi last found."""
     try:
         with open(path) as f:
             s = json.load(f)
     except (OSError, ValueError):
         return None
     q = lambda t: quote(str(t), safe="") if t else "-"
-    return "WIFI {} {} {}".format(s.get("v") or "-", q(s.get("now")),
-                                  ",".join(q(h) for h in s.get("have", [])[:8]) or "-")
+    seen = s.get("seen") or {}
+    return "WIFI {} {} {} {} {}".format(
+        s.get("v") or "-", q(s.get("now")), ",".join(q(h) for h in s.get("have", [])[:10]) or "-",
+        q(s.get("pref")), ",".join(f"{q(k)}:{int(v)}" for k, v in list(seen.items())[:10]) or "-")
 
 
 def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
@@ -135,7 +138,8 @@ def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
     leave it for lynx-wifi. Returns how many networks, or None if none came."""
     wifi = st.pop("wifi", None)
     use = st.pop("wifi_use", None)
-    if not isinstance(wifi, list) and not isinstance(use, dict):
+    pref = st.pop("wifi_pref", None)
+    if not isinstance(wifi, list) and not isinstance(use, dict) and not isinstance(pref, str):
         return None
     nets = [] if isinstance(wifi, list) else None
     for w in (wifi or [])[:8]:
@@ -154,7 +158,8 @@ def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
     with os.fdopen(fd, "w") as f:
         json.dump({"v": st.get("v"), "networks": nets,
                    "use": {"ssid": str(use.get("ssid", ""))[:32], "at": int(use.get("at", 0) or 0)}
-                   if isinstance(use, dict) else None}, f)
+                   if isinstance(use, dict) else None,
+                   "pref": pref[:32] if isinstance(pref, str) else None}, f)
     os.replace(tmp, path)
     return len(nets or [])
 

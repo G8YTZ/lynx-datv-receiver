@@ -128,6 +128,7 @@ def apply_pending(st):
         st["use"] = use                 # switched to below, once the profiles are in
     if want.get("networks") is None:
         os.remove(PENDING)
+        set_preferred(st, want.get("pref"))
         return
     nets = [n for n in want.get("networks", []) if n.get("ssid")][:8]
     have = wifi_profiles()
@@ -156,7 +157,37 @@ def apply_pending(st):
             log(f"{name} removed")
     st["version"] = want.get("v")
     st["ssids"] = [n["ssid"] for n in nets]
+    # The profiles made here were just rewritten with their own priority.
+    st["pref_raised"] = {k: v for k, v in st.get("pref_raised", {}).items() if not k.startswith(PREFIX)}
+    set_preferred(st, want.get("pref"), force=True)
     os.remove(PENDING)                  # it held the passwords: NetworkManager keeps them now
+
+
+PREFERRED_PRIORITY = 100
+
+
+def set_preferred(st, ssid, force=False):
+    """The network ticked as preferred on the hub's page gets the highest
+    start-up priority; the one it replaces goes back to what it had.
+    None: no change. "": none preferred."""
+    if ssid is None or (ssid == st.get("pref") and not force):
+        return
+    profiles = wifi_profiles()
+    raised = st.get("pref_raised", {})
+    for name, prio in list(raised.items()):
+        if name in profiles:
+            nmcli("connection", "modify", name, "connection.autoconnect-priority", str(prio))
+        raised.pop(name)
+    st["pref"] = ssid
+    name = next((n for n in sorted(profiles, key=lambda n: (not n.startswith(PREFIX), n))
+                 if ssid and profiles[n]["ssid"] == ssid), None)
+    if name:
+        raised[name] = profiles[name]["priority"] if profiles[name]["priority"] != PREFERRED_PRIORITY else 0
+        nmcli("connection", "modify", name, "connection.autoconnect-priority", str(PREFERRED_PRIORITY))
+        log(f"'{ssid}' is now the preferred network")
+    elif ssid:
+        log(f"preferred network '{ssid}' isn't known here")
+    st["pref_raised"] = raised
 
 
 def use_now(st):
@@ -254,12 +285,50 @@ def write_status(st):
     for n in sorted(profiles, key=lambda n: (-profiles[n]["priority"], n)):
         if profiles[n]["ssid"] and profiles[n]["ssid"] not in have:
             have.append(profiles[n]["ssid"])
-    out = {"v": st.get("version"), "now": profiles.get(cur, {}).get("ssid") if cur else None, "have": have}
+    seen = in_range()
+    out = {"seen": {s: seen[s] for s in have if s in seen},
+           "v": st.get("version"), "pref": st.get("pref") or None, "now": profiles.get(cur, {}).get("ssid") if cur else None, "have": have}
     tmp = STATUS + ".tmp"
     with open(tmp, "w") as f:
         json.dump(out, f)
     os.chmod(tmp, 0o644)
     os.replace(tmp, STATUS)
+
+
+def in_range():
+    """SSID -> signal in dBm, for networks in range now. From iw's last scan
+    results when iw is there (real dBm), else NetworkManager's list (a
+    percentage, turned into rough dBm). Root sees every network; a user
+    sees only the one in use. No new scan is started here: NetworkManager
+    scans by itself, and scanning moves the radio off its channel."""
+    seen = {}
+    dev = next((split(l)[0] for l in nmcli("-f", "DEVICE,TYPE", "device").splitlines()
+                if len(split(l)) > 1 and split(l)[1] == "wifi"), "wlan0")
+    try:
+        r = subprocess.run(["iw", "dev", dev, "scan", "dump"], capture_output=True, text=True, timeout=20)
+        dbm = None
+        for line in r.stdout.splitlines():
+            t = line.strip()
+            if t.startswith("BSS "):
+                dbm = None
+            elif t.startswith("signal:"):
+                try:
+                    dbm = round(float(t.split()[1]))
+                except (IndexError, ValueError):
+                    dbm = None
+            elif t.startswith("SSID:") and dbm is not None:
+                ssid = t[5:].strip()
+                if ssid and (ssid not in seen or dbm > seen[ssid]):
+                    seen[ssid] = dbm
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not seen:
+        for line in nmcli("-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no").splitlines():
+            f = split(line)
+            if len(f) >= 2 and f[0] and f[1].isdigit():
+                d = int(f[1]) // 2 - 100
+                seen[f[0]] = max(d, seen.get(f[0], -999))
+    return seen
 
 
 def now_ok():
