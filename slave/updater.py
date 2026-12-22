@@ -321,8 +321,15 @@ def startup_check(repo, state_path, log=print):
     return False, None
 
 
+# Through a hub, surviving is not enough: a version that runs but never
+# reaches the hub would leave a receiver nobody can update again without a
+# visit. It must have had its SRT connected to the hub within this long.
+UPDATE_HUB_SECS = 600.0
+HUB_OK_FILE = "/dev/shm/lynx-slave-hub-ok"
+
+
 def confirm_after(state_path, secs=UPDATE_CONFIRM_SECS, log=print,
-                  stop=None):
+                  stop=None, need_hub=False):
     """Take the running version off probation once it has survived.
 
     Meant to be run on its own daemon thread. Does nothing if there is
@@ -339,6 +346,26 @@ def confirm_after(state_path, secs=UPDATE_CONFIRM_SECS, log=print,
     st = load_state(state_path)
     if not st or st.get("confirmed"):
         return
+    if need_hub:
+        started = deadline - secs
+        hub_by = started + UPDATE_HUB_SECS
+        while True:
+            try:
+                if os.path.getmtime(HUB_OK_FILE) > started:
+                    break
+            except OSError:
+                pass
+            if time.time() > hub_by:
+                # Give up at once: the next start restores the previous commit.
+                st["attempts"] = UPDATE_MAX_ATTEMPTS
+                save_state(state_path, st)
+                log(f"[update] {str(st.get('new'))[:7]} hasn't reached the hub in "
+                    f"{UPDATE_HUB_SECS:.0f}s: going back to {str(st.get('prev'))[:7]}")
+                os._exit(3)
+                return                  # (only reached if _exit is stubbed in a test)
+            if stop is not None and stop.is_set():
+                return
+            time.sleep(5.0)
     clear_state(state_path)
     log(f"[update] {str(st.get('new'))[:7]} confirmed after "
         f"{secs:.0f}s: no longer on probation")

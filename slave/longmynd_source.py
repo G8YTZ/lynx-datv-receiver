@@ -461,7 +461,7 @@ def main():
     # guarded by a check that could itself be wrong.
     threading.Thread(target=updater.confirm_after,
                      args=(args.update_file,),
-                     kwargs={"stop": stop}, daemon=True).start()
+                     kwargs={"stop": stop, "need_hub": bool(getattr(args, "hub_name", ""))}, daemon=True).start()
 
     sender = None
     if args.transport == "srt":

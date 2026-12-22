@@ -124,7 +124,7 @@ def main():
     import updater
     threading.Thread(target=updater.confirm_after,
                      args=(args.update_file,),
-                     kwargs={"stop": stop}, daemon=True).start()
+                     kwargs={"stop": stop, "need_hub": bool(getattr(args, "hub_name", ""))}, daemon=True).start()
 
     banner = (
         "Remote Rx (PicoTuner) -> " + args.host + "\n"

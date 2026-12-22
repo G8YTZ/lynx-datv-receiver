@@ -49,11 +49,13 @@ Nothing done on the hub's page should need a visit to the receiver. A receiver t
 | Delete | Asks again, shows on the dashboard as the deleted receiver (its key is kept a year); Approve brings it back |
 | Wi-Fi: a wrong network, password or one with no internet | Back to the last network that reached the hub in about 3 min |
 | A wrong frequency or symbol rate | Still connected: set it back on the page |
-| Update | The updater's own checks; a version that won't start is rolled back |
+| Update | A version that won't start, or starts but hasn't reached the hub within 10 minutes, is rolled back |
+| A new control port | The hub keeps the old one open and tells each receiver the new one; the old closes once every receiver is heard on the new |
+| Moving the hub | Add its new address under *Other addresses* first; receivers learn it, and try it once the old one hasn't answered for 4 minutes |
 
 A receiver without a hub key (not managed from the page) asks again too, but waits for Approve.
 
-Still a visit: **changing the control port** (the receivers only know the old one; the page warns, and changing it back undoes it), the hub moving to another address, and an Update that starts but can't reach the hub.
+A receiver not managed from the page can't be told a new control port or address: the old control port stays open for it, and moving the hub would need its join command run again. To move a hub, copy its `lynx_edge_config.json` to the new one, so it knows every receiver's keys.
 
 ## By hand, instead of joining
 

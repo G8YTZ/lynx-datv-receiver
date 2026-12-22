@@ -275,6 +275,7 @@ def main():
         use_now(st)
         rescue(st)
         write_status(st)
+    next_hub_address(st)
     maybe_rejoin(st)
     if st.get("last_good") and now_ok() and st.get("tried"):
         st["tried"] = []
@@ -335,6 +336,46 @@ def in_range():
                 d = int(f[1]) // 2 - 100
                 seen[f[0]] = max(d, seen.get(f[0], -999))
     return seen
+
+
+HOST_AFTER = 240            # seconds without any answer from the hub before trying its next address
+SETTINGS = "/var/lib/lynx-slave/settings.json"
+HUB_HOST_FILE = "/var/lib/lynx-slave/hub-host"
+
+
+def next_hub_address(st):
+    """The hub has said where else it can be found (it is moving, or has
+    moved). If nothing has answered for a while, try the next address."""
+    try:
+        with open(SETTINGS) as f:
+            hosts = list(json.load(f).get("hub_hosts") or [])
+    except (OSError, ValueError, AttributeError):
+        return
+    conf_host = conf_value("LYNX_HOST")
+    hosts = [h for i, h in enumerate(hosts + [conf_host]) if h and h not in (hosts + [conf_host])[:i]]
+    if len(hosts) < 2:
+        return
+    now = time.time()
+    heard = 0
+    for f in (HUB_OK, HUB_SEEN):
+        try:
+            heard = max(heard, os.path.getmtime(f))
+        except OSError:
+            pass
+    up_s = float(open("/proc/uptime").read().split()[0])
+    if min(now - heard, up_s) < HOST_AFTER or now - st.get("host_at", 0) < HOST_AFTER:
+        return
+    try:
+        idx = int(open(HUB_HOST_FILE).read().strip() or 0)
+    except (OSError, ValueError):
+        idx = 0
+    idx = (idx + 1) % len(hosts)
+    with open(HUB_HOST_FILE, "w") as f:
+        f.write(f"{idx}\n")
+    os.chmod(HUB_HOST_FILE, 0o644)
+    st["host_at"] = now
+    log(f"no answer from the hub for a while: trying its address {hosts[idx]}")
+    subprocess.run(["systemctl", "restart", "lynx-slave"], capture_output=True, timeout=60)
 
 
 def maybe_rejoin(st):

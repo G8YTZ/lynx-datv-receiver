@@ -118,6 +118,28 @@ def wifi_stream(key: str, nonce: bytes, n: int) -> bytes:
     return out[:n]
 
 
+HUB_HOST_FILE = "/var/lib/lynx-slave/hub-host"
+
+
+def hub_hosts(saved: dict, conf_host: str) -> list:
+    """The hub's addresses, first preferred: what it last told us, then the
+    one in the conf (so an address typed at joining is never lost)."""
+    out = []
+    for h in list(saved.get("hub_hosts") or []) + [conf_host]:
+        h = str(h).strip()
+        if h and len(h) <= 100 and all(c.isalnum() or c in ".-" for c in h) and h not in out:
+            out.append(h)
+    return out or [conf_host]
+
+
+def hub_host_index() -> int:
+    try:
+        with open(HUB_HOST_FILE) as f:
+            return max(0, int(f.read().strip() or 0))
+    except (OSError, ValueError):
+        return 0
+
+
 def wifi_line(path: str = "/dev/shm/lynx-wifi-status"):
     """"WIFI <version> <network now> <known networks> <preferred> <in range>",
     names %-encoded, "-" for none, known networks comma separated, in range
@@ -625,6 +647,19 @@ def prepare(args, sr_units: str, tuner_kind: str):
         if saved.get("srt_latency") is not None and \
                 hasattr(args, "srt_latency"):
             args.srt_latency = int(saved["srt_latency"])
+
+    # Through a hub: where the hub is, as it last told us. A new control
+    # port is sent before the hub stops listening on the old one, and the
+    # hub's other addresses before it moves; lynx-wifi picks which address
+    # to use (HUB_HOST_FILE) when the current one stops answering.
+    if getattr(args, "hub_name", "") and saved:
+        try:
+            if int(saved.get("hub_control_port") or 0) > 0:
+                args.hub_control_port = int(saved["hub_control_port"])
+        except (TypeError, ValueError):
+            pass
+        hosts = hub_hosts(saved, args.host)
+        args.host = hosts[hub_host_index() % len(hosts)]
 
     if args.status_port == 9997:
         print("Refusing port 9997: Lynx binds that for its own local Picotuner.",

@@ -373,7 +373,18 @@ def main() -> int:
     a = ap.parse_args()
     lines, vals = read_conf(a.conf)
     if a.auto and not a.hub:
-        a.hub = f"{vals.get('LYNX_HOST', '')}:{vals.get('HUB_CONTROL_PORT') or DEFAULT_CONTROL_PORT}"
+        # Where the hub last said it is, as lynx-slave itself uses it.
+        saved = {}
+        try:
+            with open(SETTINGS) as f:
+                saved = json.load(f) or {}
+        except (OSError, ValueError):
+            pass
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from remote_common import hub_hosts, hub_host_index
+        hosts = hub_hosts(saved, vals.get("LYNX_HOST", ""))
+        port = saved.get("hub_control_port") or vals.get("HUB_CONTROL_PORT") or DEFAULT_CONTROL_PORT
+        a.hub = f"{hosts[hub_host_index() % len(hosts)]}:{port}"
     if not a.hub:
         ap.error("which hub? For example: batc.org.uk")
     host, _, p = a.hub.partition(":")
