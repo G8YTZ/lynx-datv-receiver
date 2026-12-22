@@ -20,6 +20,8 @@ id pi >/dev/null 2>&1 || useradd -m pi
 usermod -s /bin/bash pi
 usermod -aG video,plugdev,netdev,audio pi
 passwd -l pi >/dev/null
+sed -i '/127\.0\.1\.1/d' /etc/hosts
+echo "127.0.1.1 lynx-rx $(uname -n)" >> /etc/hosts        # both: sudo looks this machine up while building
 
 echo "== The receiver software"
 sudo -u pi env ${GIT_SSL_CAINFO:+GIT_SSL_CAINFO="$GIT_SSL_CAINFO"} ${https_proxy:+https_proxy="$https_proxy"} \
@@ -30,13 +32,15 @@ slave=/home/pi/lynx-datv-receiver/slave
 # The ordinary installer, which wants the normal user and sudo.
 printf 'pi ALL=(ALL) NOPASSWD:SETENV: ALL\nDefaults env_keep += "https_proxy http_proxy"\n' > /etc/sudoers.d/lynx-build
 sudo -u pi sudo -n true || { echo "sudo doesn't work in the image: see build-card.sh about binfmt" >&2; exit 1; }
+# No udev runs in here, and the card's own reads the rules when it starts.
+ln -s /bin/true /usr/local/sbin/udevadm
 sudo -u pi env HOME=/home/pi ${GIT_SSL_CAINFO:+GIT_SSL_CAINFO="$GIT_SSL_CAINFO"} ${https_proxy:+https_proxy="$https_proxy"} \
     bash "$slave/install.sh" --picotuner --knucker
 # One card for a Minitiouner, a USB PicoTuner or a Knucker. The Knucker's
 # closed driver isn't ours to pass on: lynx_setup.py fetches it from the BATC
 # when a Knucker is plugged in. Only the libraries it needs stay here.
 rm -rf /home/pi/knucker
-rm -f /etc/sudoers.d/lynx-build /etc/sudoers.d/010_pi-nopasswd
+rm -f /usr/local/sbin/udevadm /etc/sudoers.d/lynx-build /etc/sudoers.d/010_pi-nopasswd
 
 # This card's own conf. No KEY (each receiver makes its own at first start)
 # and no frequency: the hub's page gives it one with Approve.
