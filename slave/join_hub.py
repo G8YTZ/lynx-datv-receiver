@@ -225,6 +225,20 @@ def about_me(vals: dict) -> dict:
             v = None
         if v not in (None, ""):
             me[k] = v if not isinstance(v, str) else v[:40]
+    # Which tuner is fitted, so the hub's page asks for a symbol rate or
+    # (Knucker) a bandwidth from the start. TUNER in the conf wins, as it
+    # does in lynx-slave.
+    kind = str(vals.get("TUNER", "") or "").strip().lower()
+    if not kind:
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import detect_tuner
+            kind, _, found = detect_tuner.detect()
+            kind = kind if found else ""
+        except Exception:
+            kind = ""
+    if kind in ("minitiouner", "knucker", "picotuner"):
+        me["tuner"] = kind
     return me
 
 
