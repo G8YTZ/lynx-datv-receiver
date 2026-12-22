@@ -35,6 +35,8 @@ import sys
 import threading
 import time
 
+from urllib.parse import quote
+
 import net_info
 import updater
 
@@ -115,14 +117,28 @@ def wifi_stream(key: str, nonce: bytes, n: int) -> bytes:
     return out[:n]
 
 
+def wifi_line(path: str = "/dev/shm/lynx-wifi-status"):
+    """"WIFI <version> <network now> <networks from the hub, comma separated>",
+    names %-encoded, "-" for none: what lynx-wifi last found. None without it."""
+    try:
+        with open(path) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return None
+    q = lambda t: quote(str(t), safe="") if t else "-"
+    return "WIFI {} {} {}".format(s.get("v") or "-", q(s.get("now")),
+                                  ",".join(q(h) for h in s.get("have", [])[:8]) or "-")
+
+
 def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
     """Pull the Wi-Fi list out of a settings set, decrypt its passwords and
     leave it for lynx-wifi. Returns how many networks, or None if none came."""
     wifi = st.pop("wifi", None)
-    if not isinstance(wifi, list):
+    use = st.pop("wifi_use", None)
+    if not isinstance(wifi, list) and not isinstance(use, dict):
         return None
-    nets = []
-    for w in wifi[:8]:
+    nets = [] if isinstance(wifi, list) else None
+    for w in (wifi or [])[:8]:
         try:
             ssid = str(w["ssid"])[:32]
             psk = ""
@@ -136,9 +152,11 @@ def take_wifi(st: dict, key: str, path: str = WIFI_PENDING_FILE):
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump({"v": st.get("v"), "networks": nets}, f)
+        json.dump({"v": st.get("v"), "networks": nets,
+                   "use": {"ssid": str(use.get("ssid", ""))[:32], "at": int(use.get("at", 0) or 0)}
+                   if isinstance(use, dict) else None}, f)
     os.replace(tmp, path)
-    return len(nets)
+    return len(nets or [])
 
 
 def load_settings(path):
@@ -366,6 +384,9 @@ class StatusSender(threading.Thread):
             payload = f"{site}\n{rx}" if site else rx
             payload += ("\n" + cfg_line + "\n" + ver_line + "\n" + tun_line
                         + "\n" + net_info.heartbeat_line())
+            wifi = wifi_line()
+            if wifi:
+                payload += "\n" + wifi
             try:
                 sock.sendto((status_head + payload + "\n").encode(), status_to)
                 self.sent += 1

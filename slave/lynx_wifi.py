@@ -34,6 +34,7 @@ CONF = "/etc/lynx-slave.conf"
 PENDING = "/var/lib/lynx-slave/wifi.json"
 STATE = "/var/lib/lynx-wifi/state.json"
 HUB_OK = "/dev/shm/lynx-slave-hub-ok"
+STATUS = "/dev/shm/lynx-wifi-status"      # for the heartbeat: what the hub's page shows
 PREFIX = "lynx-wifi-"
 RESCUE_AFTER = 180          # seconds without the hub before trying another network
 SETTLE = 120                # seconds to give a network after switching to it
@@ -122,6 +123,12 @@ def apply_pending(st):
         log(f"can't read {PENDING}: {e}")
         os.remove(PENDING)
         return
+    use = want.get("use") or {}
+    if use.get("ssid") and int(use.get("at", 0) or 0) > int(st.get("used_at", 0) or 0):
+        st["use"] = use                 # switched to below, once the profiles are in
+    if want.get("networks") is None:
+        os.remove(PENDING)
+        return
     nets = [n for n in want.get("networks", []) if n.get("ssid")][:8]
     have = wifi_profiles()
     for i, n in enumerate(nets, 1):
@@ -150,6 +157,33 @@ def apply_pending(st):
     st["version"] = want.get("v")
     st["ssids"] = [n["ssid"] for n in nets]
     os.remove(PENDING)                  # it held the passwords: NetworkManager keeps them now
+
+
+def use_now(st):
+    """Switch to the network the hub's page asked for, once. If it doesn't
+    reach the hub, rescue() brings it back to the last good one."""
+    use = st.pop("use", None)
+    if not use:
+        return
+    st["used_at"] = int(use.get("at", 0) or 0)
+    profiles = wifi_profiles()
+    name = next((n for n in sorted(profiles, key=lambda n: (not n.startswith(PREFIX), n))
+                 if profiles[n]["ssid"] == use["ssid"]), None)
+    if not name:
+        log(f"asked to use '{use['ssid']}': no such network here")
+        return
+    cur = active_wifi()
+    if cur == name:
+        return
+    if cur and now_ok():
+        st["last_good"] = cur
+    st["switched_at"], st["tried"] = time.time(), [name]
+    log(f"switching to '{use['ssid']}' as asked; back to '{st.get('last_good')}' if it can't reach the hub")
+    r = subprocess.run(["nmcli", "connection", "up", name], capture_output=True, text=True, timeout=90)
+    if r.returncode:
+        log(f"'{use['ssid']}' didn't connect: {(r.stderr or r.stdout).strip()}")
+        if st.get("last_good"):
+            subprocess.run(["nmcli", "connection", "up", st["last_good"]], capture_output=True, timeout=90)
 
 
 def rescue(st):
@@ -201,12 +235,31 @@ def main():
         return 0
     st = load_state()
     apply_pending(st)
+    use_now(st)
     rescue(st)
+    write_status(st)
     if (st.get("last_good") and
             now_ok() and st.get("tried")):
         st["tried"] = []
     save_state(st)
     return 0
+
+
+def write_status(st):
+    """Which of the hub's networks this receiver has, and which it is on."""
+    profiles = wifi_profiles()
+    cur = active_wifi()
+    # Every network it knows, names only: the hub's and the one from the card.
+    have = []
+    for n in sorted(profiles, key=lambda n: (-profiles[n]["priority"], n)):
+        if profiles[n]["ssid"] and profiles[n]["ssid"] not in have:
+            have.append(profiles[n]["ssid"])
+    out = {"v": st.get("version"), "now": profiles.get(cur, {}).get("ssid") if cur else None, "have": have}
+    tmp = STATUS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(out, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, STATUS)
 
 
 def now_ok():
