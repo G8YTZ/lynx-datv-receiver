@@ -16,7 +16,7 @@ For each Remote Rx: its **name** on the hub (`rx-g4xyz`), its **port** (9901 to 
 
 ## At the Remote Rx
 
-In `/etc/lynx-slave.conf`:
+Build it as in `slave/README.md`, but clone this branch: `-b remote-rx-hub` in place of `-b beta` in Step 3. Then in `/etc/lynx-slave.conf`:
 
 ```
 LYNX_HOST="batc.org.uk"
@@ -32,11 +32,13 @@ Keep `KEY` as it is: that's what the Lynx at the repeater signs its settings wit
 ## At the Lynx that manages it
 
 1. **Config, Remote Rx** as usual: enabled, its key, frequency and so on. Leave the status port at 10997 and the SRT port at 10947 (or whatever is set there). Nothing needs forwarding on the router.
-2. The bridge, one per Remote Rx, as a user service beside Lynx:
+2. The bridge, one per Remote Rx, as a user service beside Lynx. It's two files on their own, so the receiver's own branch stays as it is:
 
 ```
+B=https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub
+curl -fsSL -o ~/lynx/lynx_hub_bridge.py $B/lynx_hub_bridge.py
 mkdir -p ~/.config/lynx-hub-bridge ~/.config/systemd/user
-cp ~/lynx/lynx-hub-bridge@.service ~/.config/systemd/user/
+curl -fsSL -o ~/.config/systemd/user/lynx-hub-bridge@.service "$B/lynx-hub-bridge@.service"
 cat > ~/.config/lynx-hub-bridge/rx-g4xyz.conf <<'CONF'
 HUB=batc.org.uk
 CONTROL_PORT=9930
