@@ -28,6 +28,11 @@ echo "== The receiver software"
 sudo -u pi env ${GIT_SSL_CAINFO:+GIT_SSL_CAINFO="$GIT_SSL_CAINFO"} ${https_proxy:+https_proxy="$https_proxy"} \
     git clone -q --depth 1 -b "$LYNX_BRANCH" https://github.com/G8YTZ/lynx-datv-receiver.git /home/pi/lynx-datv-receiver
 slave=/home/pi/lynx-datv-receiver/slave
+# A card built from work not merged yet still belongs to the branch it will
+# be updated from.
+if [ "${LYNX_FOLLOW:=$LYNX_BRANCH}" != "$LYNX_BRANCH" ]; then
+    sudo -u pi git -C /home/pi/lynx-datv-receiver checkout -q -b "$LYNX_FOLLOW"
+fi
 [ -f "$slave/lynx_setup.py" ] || { echo "$LYNX_BRANCH has no lynx_setup.py: a card from it would have no set-up page" >&2; exit 1; }
 
 # The ordinary installer, which wants the normal user and sudo.
@@ -101,7 +106,7 @@ cat > /etc/lynx-card <<INFO
 Lynx plug-and-play Remote Rx card
 built     $(date -u +%Y-%m-%d)
 base      $(cat /etc/rpi-issue 2>/dev/null | head -1)
-receiver  $(git -c safe.directory='*' -C "$slave" log -1 --format='%h %s') ($LYNX_BRANCH)
+receiver  $(git -c safe.directory='*' -C "$slave" log -1 --format='%h %s') (follows $LYNX_FOLLOW)
 INFO
 
 echo "== Nothing of this machine left behind"

@@ -10,6 +10,8 @@
 # uses the ordinary slave/install.sh. Then it packs the result.
 #
 # LYNX_BRANCH  the branch the card runs, and updates from (remote-rx-hub)
+# LYNX_FOLLOW  the branch it updates from, if not LYNX_BRANCH: for trying a
+#              card before its branch is merged
 # LYNX_KEEP_OUT  a pattern (grep -E) that must not be anywhere in the card's receiver
 #              software or its settings, such as the hub's address
 # BASE_IMAGE   an already downloaded Raspberry Pi OS Lite .img.xz
@@ -78,7 +80,7 @@ install -m 755 "$here/in-image.sh" "$root/tmp/in-image.sh"
 # A proxy and its certificate, if this machine needs one: only while building.
 if [ -n "${LYNX_BUILD_CA:-}" ]; then install -m 644 "$LYNX_BUILD_CA" "$root/tmp/ca.pem"; fi
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive \
-    LYNX_BRANCH="$BRANCH" LYNX_KEEP_OUT="${LYNX_KEEP_OUT:-}" ${https_proxy:+https_proxy="$https_proxy" http_proxy="${http_proxy:-$https_proxy}"} \
+    LYNX_BRANCH="$BRANCH" LYNX_FOLLOW="${LYNX_FOLLOW:-$BRANCH}" LYNX_KEEP_OUT="${LYNX_KEEP_OUT:-}" ${https_proxy:+https_proxy="$https_proxy" http_proxy="${http_proxy:-$https_proxy}"} \
     chroot "$root" /bin/bash /tmp/in-image.sh
 
 rm -f "$root/etc/resolv.conf"
