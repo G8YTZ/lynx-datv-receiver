@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Join this Remote Rx to a Lynx-Edge hub: one command, no copying.
 
-    sudo python3 join_hub.py batc.org.uk          (control port 9930)
-    sudo python3 join_hub.py batc.org.uk:9930
+    sudo python3 join_hub.py hub.example.org          (control port 9930)
+    sudo python3 join_hub.py hub.example.org:9930
 
 It asks the hub to join and shows a six-digit code. The same code shows on
 the hub's web page, under Remote receivers, waiting to join: check that the
@@ -295,8 +295,32 @@ def _auth(key: str, *parts: str) -> str:
     return hmac.new(key.encode(), "\n".join(parts).encode(), hashlib.sha256).hexdigest()
 
 
+def identity(state: str = ""):
+    """This request's id and key pair. With a state file they are kept, so a
+    receiver switched off and on while it waits is still the same request,
+    with the same code, on the hub's page."""
+    try:
+        with open(state) as f:
+            d = json.load(f)
+        jid, priv = str(d["id"]), bytes.fromhex(d["priv"])
+        if re.match(r"^[0-9a-f]{16}$", jid) and len(priv) == 32:
+            return jid, priv, x25519(priv, (9).to_bytes(32, "little"))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    jid = secrets.token_hex(8)
+    priv, pub = keypair()
+    if state:
+        try:
+            fd = os.open(state, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"id": jid, "priv": priv.hex()}, f)
+        except OSError as e:
+            print(f"  Could not keep this request in {state}: {e}")
+    return jid, priv, pub
+
+
 def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
-         wait_min: float = WAIT_MINUTES, member_code: str = ""):
+         wait_min: float = WAIT_MINUTES, member_code: str = "", state: str = ""):
     """Ask, show the code, wait for the hub's answer.
 
     With the hub key this receiver already has, the request is signed: a
@@ -304,8 +328,7 @@ def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
     in by itself with its current details, and proves it with the same
     key, so no code needs checking. auto: no one is watching, so only an
     answer proved that way is taken (when there is a key to prove it)."""
-    jid = secrets.token_hex(8)
-    priv, pub = keypair()
+    jid, priv, pub = identity(state)
     me = dict(me, pub=pub.hex())
     if hub_key:
         me["auth"] = _auth(hub_key, "lynx-join-auth", jid, pub.hex())
@@ -366,6 +389,11 @@ def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
                 continue
             if len(theirs) != 32:
                 continue
+            if hub_pub is not None and theirs != hub_pub and parts[1] == "wait":
+                # The hub was restarted, and has a new key for this request:
+                # a new code on both sides, checked by eye as the first was.
+                print("  The hub has started this request afresh: the code has changed")
+                hub_pub = None
             if hub_pub is None:
                 hub_pub = theirs
                 shared = x25519(priv, hub_pub)
@@ -431,12 +459,13 @@ def checked(w: dict) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Join this Remote Rx to a Lynx-Edge hub.")
     ap.add_argument("hub", nargs="?", default="",
-                    help="the hub's address, such as batc.org.uk or batc.org.uk:9930 (--auto: from the conf)")
+                    help="the hub's address, such as hub.example.org or hub.example.org:9930 (--auto: from the conf)")
     ap.add_argument("--auto", action="store_true",
                     help="unattended, by lynx-wifi when the hub has stopped taking this receiver:"
                          " ask again with the details in the conf")
     ap.add_argument("--wait", type=float, default=WAIT_MINUTES, help="minutes to wait for an answer")
     ap.add_argument("--conf", default=CONF)
+    ap.add_argument("--state", default="", help="keep this request here, so it is the same one if run again")
     ap.add_argument("--no-restart", action="store_true", help="write the conf, don't restart lynx-slave")
     ap.add_argument("--code", default="", help="the hub's members' joining code (else from " + CODE_FILE + ")")
     a = ap.parse_args()
@@ -462,11 +491,11 @@ def main() -> int:
             return 4
         a.hub = f"{h_}:{p_}"
     if not a.hub:
-        ap.error("which hub? For example: batc.org.uk")
+        ap.error("which hub? For example: hub.example.org")
     host, _, p = a.hub.partition(":")
     port = int(p) if p else DEFAULT_CONTROL_PORT
     if not re.match(r"^[A-Za-z0-9.-]{1,100}$", host):
-        print("The hub's address should be a name or address, such as batc.org.uk", file=sys.stderr)
+        print("The hub's address should be a name or address, such as hub.example.org", file=sys.stderr)
         return 2
     if os.geteuid() != 0 and a.conf == CONF:
         print("Run it with sudo: it writes /etc/lynx-slave.conf", file=sys.stderr)
@@ -496,7 +525,7 @@ def main() -> int:
         fd = os.open(CODE_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(code + "\n")
-    w = join(host, port, about_me(vals), vals.get("HUB_KEY", ""), a.auto, a.wait, code)
+    w = join(host, port, about_me(vals), vals.get("HUB_KEY", ""), a.auto, a.wait, code, a.state)
     if not w:
         return 1
     try:
@@ -513,6 +542,11 @@ def main() -> int:
         return 0
     write_conf(a.conf, with_settings(lines, new), backup=not dropped)
     print(f"  Approved as {new['HUB_NAME']}: {a.conf} updated.")
+    if a.state:
+        try:
+            os.remove(a.state)           # done with: a later request is a new one
+        except OSError:
+            pass
     # Settings saved from an earlier repeater would win over the conf;
     # the hub sends its own as soon as the receiver calls in.
     if not a.no_restart:
