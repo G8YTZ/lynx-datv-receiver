@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Join this Remote Rx to a Lynx-Edge hub: one command, no copying.
+
+    sudo python3 join_hub.py batc.org.uk          (control port 9930)
+    sudo python3 join_hub.py batc.org.uk:9930
+
+It asks the hub to join and shows a six-digit code. The same code shows on
+the hub's web page, under Remote receivers, waiting to join: check that the
+two match, give it a stream name and approve it there. The hub then sends
+this receiver its stream name, SRT passphrase, hub key and settings,
+encrypted to this receiver, and they are written into /etc/lynx-slave.conf
+before lynx-slave is restarted. From then on the hub's page manages it.
+
+The code is what makes this safe on an open port: both ends make a fresh
+key pair and agree a secret (X25519), and the code is worked out from
+both public keys. Anyone in the middle would have to swap a key, and the
+two codes would then not match. Anyone can ask to join; nothing joins
+until someone approves it on the page.
+
+The conf is repaired on the way: any line that is not a comment or a
+setting this Remote Rx knows is dropped (a copy of the old file is kept
+beside it), so a command pasted into it by mistake stops doing harm.
+
+Standard library only: a Remote Rx may have nothing else installed.
+"""
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+
+CONF = "/etc/lynx-slave.conf"
+SETTINGS = "/var/lib/lynx-slave/settings.json"
+DEFAULT_CONTROL_PORT = 9930
+WAIT_MINUTES = 30
+
+# Every setting the wrapper (slave/lynx-slave) reads. Keep in step with it.
+KNOWN = ("LYNX_HOST FREQ SR NAME LOCATOR STATUS_PORT VIDEO_PORT QUALITY_PORT INTERVAL "
+         "TRANSPORT SRT_PORT SRT_LATENCY KEY LOCAL HUB_NAME HUB_CONTROL_PORT SRT_PASSPHRASE "
+         "HUB_KEY TUNER INPUT LYNX_SLAVE_DIR PICOTUNER_DIR").split()
+SETTING_RE = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)=(.*)$")
+SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9 ._:/@+-]{0,100}$")
+
+# ------------------------------------------------------------------ X25519
+# RFC 7748, in plain Python: one key agreement per join, so speed and
+# constant time do not matter here.
+_P = 2 ** 255 - 19
+
+
+def x25519(k: bytes, u: bytes) -> bytes:
+    k = bytearray(k)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    n = int.from_bytes(k, "little")
+    x1 = int.from_bytes(u, "little") & ((1 << 255) - 1)
+    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+    for t in reversed(range(255)):
+        bit = (n >> t) & 1
+        swap ^= bit
+        if swap:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = bit
+        a, b = x2 + z2, x2 - z2
+        aa, bb = a * a % _P, b * b % _P
+        e = aa - bb
+        c, d = x3 + z3, x3 - z3
+        da, cb = d * a % _P, c * b % _P
+        x3, z3 = (da + cb) ** 2 % _P, x1 * (da - cb) ** 2 % _P
+        x2, z2 = aa * bb % _P, e * (aa + 121665 * e) % _P
+    if swap:
+        x2, z2 = x3, z3
+    return (x2 * pow(z2, _P - 2, _P) % _P).to_bytes(32, "little")
+
+
+def keypair():
+    priv = secrets.token_bytes(32)
+    return priv, x25519(priv, (9).to_bytes(32, "little"))
+
+
+def join_code(rx_pub: bytes, hub_pub: bytes) -> str:
+    d = hashlib.sha256(b"lynx-join-code" + rx_pub + hub_pub).digest()
+    n = int.from_bytes(d[:4], "big") % 1000000
+    return f"{n // 1000:03d} {n % 1000:03d}"
+
+
+def join_keys(shared: bytes, rx_pub: bytes, hub_pub: bytes):
+    prk = hmac.new(b"lynx-join-1", shared + rx_pub + hub_pub, hashlib.sha256).digest()
+    return (hmac.new(prk, b"enc\x01", hashlib.sha256).digest(),
+            hmac.new(prk, b"mac\x01", hashlib.sha256).digest())
+
+
+def _stream(key: bytes, nonce: bytes, n: int) -> bytes:
+    out = b""
+    i = 0
+    while len(out) < n:
+        out += hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest()
+        i += 1
+    return out[:n]
+
+
+def open_sealed(enc: bytes, mac: bytes, msg: dict) -> bytes:
+    nonce, ct, tag = bytes.fromhex(msg["n"]), bytes.fromhex(msg["ct"]), bytes.fromhex(msg["tag"])
+    if not hmac.compare_digest(hmac.new(mac, nonce + ct, hashlib.sha256).digest(), tag):
+        raise ValueError("does not check out")
+    return bytes(a ^ b for a, b in zip(ct, _stream(enc, nonce, len(ct))))
+
+
+# ------------------------------------------------------------------ the conf
+def unquote(v: str) -> str:
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        v = v[1:-1]
+    return v
+
+
+def read_conf(path: str):
+    """The conf's lines, and its settings as a dict."""
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    vals = {}
+    for line in lines:
+        m = SETTING_RE.match(line)
+        if m and m.group(1) in KNOWN:
+            vals[m.group(1)] = unquote(m.group(2))
+    return lines, vals
+
+
+def repaired(lines):
+    """Only comments, blank lines and known settings survive."""
+    keep, dropped = [], []
+    for i, line in enumerate(lines, 1):
+        s = line.strip()
+        m = SETTING_RE.match(line)
+        if not s or s.startswith("#") or (m and m.group(1) in KNOWN):
+            keep.append(line)
+        else:
+            dropped.append((i, line))
+    return keep, dropped
+
+
+def with_settings(lines, new: dict):
+    out, done = [], set()
+    for line in lines:
+        m = SETTING_RE.match(line)
+        if m and m.group(1) in new:
+            if m.group(1) in done:
+                continue                 # a second copy of it: the new one stands alone
+            out.append(f'{m.group(1)}="{new[m.group(1)]}"')
+            done.add(m.group(1))
+        else:
+            out.append(line)
+    added = [k for k in new if k not in done]
+    if added:
+        out.append("")
+        out.append(f"# Joined to the hub {time.strftime('%Y-%m-%d %H:%M')}")
+        out += [f'{k}="{new[k]}"' for k in added]
+    return out
+
+
+def service_user():
+    try:
+        u = subprocess.run(["systemctl", "show", "-p", "User", "--value", "lynx-slave"],
+                           capture_output=True, text=True, timeout=10).stdout.strip()
+        return u or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def write_conf(path: str, lines, backup: bool):
+    if backup and os.path.exists(path):
+        bak = f"{path}.bak-{time.strftime('%Y%m%d%H%M%S')}"
+        with open(path, "rb") as f, open(bak, "wb") as g:
+            g.write(f.read())
+        os.chmod(bak, 0o600)
+        print(f"  Kept the old conf as {bak}")
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(lines).rstrip("\n") + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    # It holds secrets now: readable by root and by the service's own group.
+    os.chmod(tmp, 0o640)
+    user = service_user()
+    if user and os.geteuid() == 0:
+        try:
+            import pwd
+            os.chown(tmp, 0, pwd.getpwnam(user).pw_gid)
+        except (KeyError, OSError):
+            os.chmod(tmp, 0o644)
+    else:
+        os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+# ------------------------------------------------------------------ joining
+def about_me(vals: dict) -> dict:
+    """What the hub's page shows beside the code, so it can be recognised."""
+    saved = {}
+    try:
+        with open(SETTINGS) as f:
+            saved = json.load(f) or {}
+    except (OSError, ValueError):
+        pass
+    me = {"v": 1, "host": socket.gethostname()[:40]}
+    for k, src, cast in (("name", "NAME", str), ("locator", "LOCATOR", str),
+                         ("freq_khz", "FREQ", int), ("sr", "SR", int),
+                         ("srt_latency", "SRT_LATENCY", int), ("had", "HUB_NAME", str)):
+        v = saved.get(k) if k in ("name", "locator", "freq_khz", "sr", "srt_latency") else None
+        if v in (None, ""):
+            v = vals.get(src, "")
+        try:
+            v = cast(v) if v != "" else None
+        except ValueError:
+            v = None
+        if v not in (None, ""):
+            me[k] = v if not isinstance(v, str) else v[:40]
+    return me
+
+
+def resolve(host: str, port: int):
+    return socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+
+
+def join(host: str, port: int, me: dict):
+    jid = secrets.token_hex(8)
+    priv, pub = keypair()
+    me = dict(me, pub=pub.hex())
+    hello = f"LXH1 join {jid}\n{json.dumps(me, separators=(',', ':'))}".encode()
+    addr = resolve(host, port)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(3)
+    hub_pub, keys, code = None, None, None
+    deadline = time.time() + WAIT_MINUTES * 60
+    print(f"  Asking {host} (port {port}) to let this receiver join...")
+    last_resolve = time.time()
+    while time.time() < deadline:
+        if time.time() - last_resolve > 60:
+            try:
+                addr = resolve(host, port)
+            except OSError:
+                pass
+            last_resolve = time.time()
+        try:
+            s.sendto(hello, addr)
+        except OSError as e:
+            print(f"  Could not send ({e}); trying again")
+            time.sleep(3)
+            continue
+        try:
+            data, src = s.recvfrom(4096)
+        except socket.timeout:
+            if not code:
+                print("  No answer yet. Is the hub's page set up with a control port?")
+            continue
+        if src[0] != addr[0]:
+            continue                    # only the hub may answer
+        head, _, body = data.decode("utf-8", "replace").partition("\n")
+        parts = head.split()
+        if len(parts) != 3 or parts[0] != "LXH1" or parts[2] != jid:
+            continue
+        try:
+            msg = json.loads(body) if body.strip() else {}
+        except ValueError:
+            continue
+        if parts[1] in ("wait", "welcome"):
+            try:
+                theirs = bytes.fromhex(msg.get("pub", ""))
+            except ValueError:
+                continue
+            if len(theirs) != 32:
+                continue
+            if hub_pub is None:
+                hub_pub = theirs
+                shared = x25519(priv, hub_pub)
+                keys = join_keys(shared, pub, hub_pub)
+                code = join_code(pub, hub_pub)
+                print()
+                print(f"      Code:  {code}")
+                print()
+                print("  On the hub's web page, under Remote receivers, this receiver is")
+                print("  waiting to join with the same code. Check the codes match, give")
+                print("  it a stream name and press Approve. Waiting (Ctrl-C to give up)...")
+            elif theirs != hub_pub:
+                continue                # not the hub that gave us the code
+            if parts[1] == "welcome":
+                try:
+                    return json.loads(open_sealed(keys[0], keys[1], msg))
+                except (ValueError, KeyError) as e:
+                    print(f"  An approval came that {e}: ignored")
+                    continue
+            time.sleep(3)
+        elif parts[1] == "refused":
+            print("  The hub's page refused this receiver.")
+            return None
+    print(f"  Nobody approved it in {WAIT_MINUTES} minutes. Run this again to retry.")
+    return None
+
+
+def checked(w: dict) -> dict:
+    """The hub's answer, as conf settings. Every value is checked to be a
+    plain word or number before it goes into the conf."""
+    name = str(w["hub_name"])
+    if not re.match(r"^[a-z0-9_-]{1,40}$", name):
+        raise ValueError("stream name")
+    new = {"TRANSPORT": "srt", "HUB_NAME": name, "SRT_PORT": int(w["srt_port"]),
+           "HUB_CONTROL_PORT": int(w["control_port"]),
+           "SRT_PASSPHRASE": str(w["srt_passphrase"]), "HUB_KEY": str(w["hub_key"])}
+    st = w.get("settings") or {}
+    for k, src, cast in (("FREQ", "freq_khz", int), ("SR", "sr", int), ("NAME", "name", str),
+                         ("LOCATOR", "locator", str), ("SRT_LATENCY", "srt_latency", int)):
+        if st.get(src) not in (None, ""):
+            new[k] = cast(st[src])
+            if cast is str:              # a site name may have any character: keep the plain ones
+                new[k] = re.sub(r"[^A-Za-z0-9 ._:/@+-]", "", new[k])[:60]
+    for k, v in new.items():
+        if not SAFE_VALUE_RE.match(str(v)) or (k in ("SRT_PASSPHRASE", "HUB_KEY") and " " in str(v)):
+            raise ValueError(k)
+    return {k: str(v) for k, v in new.items()}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Join this Remote Rx to a Lynx-Edge hub.")
+    ap.add_argument("hub", help="the hub's address, such as batc.org.uk or batc.org.uk:9930")
+    ap.add_argument("--conf", default=CONF)
+    ap.add_argument("--no-restart", action="store_true", help="write the conf, don't restart lynx-slave")
+    a = ap.parse_args()
+    host, _, p = a.hub.partition(":")
+    port = int(p) if p else DEFAULT_CONTROL_PORT
+    if not re.match(r"^[A-Za-z0-9.-]{1,100}$", host):
+        print("The hub's address should be a name or address, such as batc.org.uk", file=sys.stderr)
+        return 2
+    if os.geteuid() != 0 and a.conf == CONF:
+        print("Run it with sudo: it writes /etc/lynx-slave.conf", file=sys.stderr)
+        return 2
+
+    lines, vals = read_conf(a.conf)
+    if vals.get("LOCAL") == "yes":
+        print("This is a local Remote Rx (LOCAL=yes): it feeds the Lynx on this box,"
+              " not a hub.", file=sys.stderr)
+        return 2
+    keep, dropped = repaired(lines)
+    if dropped:
+        print(f"Repairing {a.conf}: these lines are not settings and were taken out:")
+        for i, line in dropped:
+            print(f"  line {i}: {line[:70]}")
+        write_conf(a.conf, keep, backup=True)
+        lines = keep
+
+    w = join(host, port, about_me(vals))
+    if not w:
+        return 1
+    try:
+        new = checked(w)
+    except (KeyError, ValueError, TypeError) as e:
+        print(f"The hub's answer had a bad value ({e}); nothing changed.", file=sys.stderr)
+        return 1
+    new["LYNX_HOST"] = host
+    write_conf(a.conf, with_settings(lines, new), backup=not dropped)
+    print(f"  Approved as {new['HUB_NAME']}: {a.conf} updated.")
+    # Settings saved from an earlier repeater would win over the conf;
+    # the hub sends its own as soon as the receiver calls in.
+    if not a.no_restart:
+        subprocess.run(["systemctl", "restart", "lynx-slave"], check=False)
+        print("  lynx-slave restarted. It shows on the hub's page within a minute.")
+        print("  Follow it with:  journalctl -u lynx-slave -f")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nGave up; nothing changed beyond any repair.")
+        sys.exit(1)

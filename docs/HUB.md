@@ -10,32 +10,30 @@ Remote Rx <--signed settings, Update-----------  hub  <--settings------ Lynx
 
 The settings stay signed with the key the Remote Rx and its Lynx share. The hub passes them on but never holds that key, and takes a Remote Rx's heartbeat only from the address its passphrase-checked SRT comes from.
 
-## What the hub's owner gives you
+## Joining a Remote Rx to the hub: one command
 
-A settings block from the hub's page, under the receiver: its **name** on the hub (`rx-g4xyz`), its **passphrase**, and a **hub key** if the hub's page is to manage it. Every receiver calls the same port (9901 on the BATC box); the viewing port is 9900 and the control port 9930.
+On the Raspberry Pi (a fresh card with Raspberry Pi OS, or a Remote Rx that is already set up), logged in as its normal user:
+
+```
+curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s batc.org.uk
+```
+
+It fetches or updates the software, installs it (an existing conf and key are kept), then asks the hub to join and shows a six-digit code. On the hub's page the receiver appears at the top, **Receivers asking to join**, with a code. If the two codes match, give it a stream name (and a frequency and symbol rate if it has none) and press **Approve**. Its stream name, passphrase, hub key and settings go to the Pi encrypted, are written into `/etc/lynx-slave.conf`, and lynx-slave restarts. From then on the hub's page manages it.
+
+Why the code: anyone can reach the control port. Each side makes a fresh key pair and the code comes from both public keys, so a stranger in the middle would make the codes differ. Nothing joins until someone approves it on the page. Approving a name that already exists gives that receiver new secrets, which is how an existing receiver is moved over.
+
+The same command repairs a damaged conf: any line that isn't a comment or a setting is taken out (a copy is kept as `/etc/lynx-slave.conf.bak-…`). The conf is only ever read as settings now, never run, so a command pasted into it by mistake can no longer restart the service in a loop.
 
 ## Managed from the hub, or from a repeater's Lynx
 
-- **From the hub's page** (the simplest): tick *Manage it from here* there, and put the `HUB_KEY` line in the Remote Rx's conf. Frequency, symbol rate, name, locator, SRT latency and Update are then set on the hub's page. No Lynx is needed at all, though any Lynx can still watch it (`read:NAME`) and subscribe to its heartbeat.
+- **From the hub's page** (the simplest, and what joining sets up): frequency, symbol rate, name, locator, SRT latency and Update are set there. No Lynx is needed at all, though any Lynx can still watch it (`read:NAME`) and subscribe to its heartbeat.
 - **From a repeater's Lynx:** the bridge below, with the settings signed by `KEY` as they always were.
 
 The Remote Rx trusts both keys, so either can be withdrawn on its own. Settings carry a version, and the hub's are the time they were saved, so the newest change wins: manage each receiver from one place.
 
-## At the Remote Rx
+## By hand, instead of joining
 
-Build it as in `slave/README.md`, but clone this branch: `-b remote-rx-hub` in place of `-b beta` in Step 3. Then in `/etc/lynx-slave.conf`:
-
-```
-LYNX_HOST="batc.org.uk"
-TRANSPORT="srt"
-SRT_PORT="9901"
-HUB_NAME="rx-g4xyz"
-SRT_PASSPHRASE="the passphrase"
-HUB_CONTROL_PORT="9930"
-HUB_KEY="the hub key"          # only if the hub's page manages it
-```
-
-Keep `KEY` as it is: that's what a repeater's Lynx signs its settings with. Then `sudo systemctl restart lynx-slave`. On the hub's page the receiver shows as connected, with its heartbeat (frequency, callsign, site).
+The hub's page shows each managed receiver's settings under *Its settings by hand*: `LYNX_HOST`, `TRANSPORT="srt"`, `SRT_PORT`, `HUB_NAME`, `SRT_PASSPHRASE`, `HUB_CONTROL_PORT` and `HUB_KEY`. Put only `NAME="value"` lines in the conf; keep `KEY` as it is. Then restart lynx-slave as its own command, not in the file.
 
 ## At the Lynx that manages it
 

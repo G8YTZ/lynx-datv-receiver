@@ -1,0 +1,52 @@
+#!/bin/bash
+# Join this Raspberry Pi to a Lynx-Edge hub as a Remote Rx: the one command.
+#
+#   curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s batc.org.uk
+#
+# Run as the Pi's normal user (it uses sudo where it must). It
+#   1. fetches or updates the Remote Rx software (~/lynx-datv-receiver),
+#   2. installs or repairs it (slave/install.sh: keeps any existing conf and key),
+#   3. asks the hub to join and shows a code: approve it on the hub's page
+#      when the codes match, and the receiver is set up and restarted.
+# Safe to run again on a receiver that is already set up, or one whose conf
+# was damaged: anything in /etc/lynx-slave.conf that is not a setting is
+# taken out (a copy is kept).
+set -euo pipefail
+
+HUB="${1:-}"
+BRANCH="${LYNX_BRANCH:-remote-rx-hub}"
+REPO="https://github.com/G8YTZ/lynx-datv-receiver.git"
+DIR="$HOME/lynx-datv-receiver"
+
+if [ -z "$HUB" ]; then
+    echo "Which hub? For example:  ... | bash -s batc.org.uk" >&2
+    exit 2
+fi
+if [ "$(id -u)" -eq 0 ]; then
+    echo "Run this as the Pi's normal user, not root (it uses sudo itself)." >&2
+    exit 2
+fi
+case "$BRANCH" in *[!A-Za-z0-9._/-]*) echo "Bad branch name" >&2; exit 2 ;; esac
+
+command -v git >/dev/null || sudo apt-get install -y git
+
+echo "== The Remote Rx software ($BRANCH)"
+if [ -d "$DIR/.git" ]; then
+    git -C "$DIR" fetch --quiet origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+    if ! git -C "$DIR" checkout --quiet -B "$BRANCH" "origin/$BRANCH"; then
+        echo "Could not switch $DIR to $BRANCH: local changes in the way?" >&2
+        echo "See:  git -C $DIR status" >&2
+        exit 1
+    fi
+else
+    git clone --quiet -b "$BRANCH" "$REPO" "$DIR"
+fi
+echo "   $(git -C "$DIR" log -1 --format='%h %s')"
+
+echo "== Installing (keeps the existing conf and key)"
+# The installer restarts lynx-slave; on a damaged conf that start may fail
+# until the join below repairs it, so a failure here is not the end.
+bash "$DIR/slave/install.sh" || echo "   (the installer reported a problem; carrying on to join)"
+
+echo "== Joining $HUB"
+exec sudo python3 "$DIR/slave/join_hub.py" "$HUB"

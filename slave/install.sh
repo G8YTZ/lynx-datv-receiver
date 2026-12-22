@@ -256,9 +256,10 @@ sudo tee /usr/local/bin/lynx-slave >/dev/null <<'SHIM'
 # The real wrapper is slave/lynx-slave in the checkout.
 set -euo pipefail
 CONF=/etc/lynx-slave.conf
+# The conf is read, never run: only the one setting this needs.
+LYNX_SLAVE_DIR=""
 if [ -r "$CONF" ]; then
-    # shellcheck disable=SC1090
-    . "$CONF"
+    LYNX_SLAVE_DIR="$(sed -n 's/^[[:space:]]*LYNX_SLAVE_DIR=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$CONF" | tail -1)"
 fi
 SLAVE_DIR="${LYNX_SLAVE_DIR:-${HOME:-/home/pi}/lynx-datv-receiver/slave}"
 WRAPPER="$SLAVE_DIR/lynx-slave"

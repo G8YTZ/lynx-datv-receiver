@@ -6,8 +6,32 @@ set -euo pipefail
 
 CONF=/etc/lynx-slave.conf
 [ -r "$CONF" ] || { echo "Cannot read $CONF" >&2; exit 1; }
-# shellcheck disable=SC1090
-. "$CONF"
+
+# Read as settings, never run: only NAME="value" lines with a name from this
+# list are taken, and anything else is reported and skipped. Sourcing it as
+# shell meant a command pasted into it by mistake ran at every start: on
+# 22 Dec 2026 a stray "sudo systemctl restart lynx-slave" in the conf put a
+# Remote Rx into a restart loop.
+KNOWN=" LYNX_HOST FREQ SR NAME LOCATOR STATUS_PORT VIDEO_PORT QUALITY_PORT INTERVAL
+ TRANSPORT SRT_PORT SRT_LATENCY KEY LOCAL HUB_NAME HUB_CONTROL_PORT SRT_PASSPHRASE
+ HUB_KEY TUNER INPUT LYNX_SLAVE_DIR PICOTUNER_DIR "
+KNOWN="${KNOWN//$'\n'/ }"
+n=0
+while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
+        k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+        v="${v%"${v##*[![:space:]]}"}"                    # trailing spaces
+        if [[ "$v" =~ ^\"(.*)\"$ ]] || [[ "$v" =~ ^\'(.*)\'$ ]]; then v="${BASH_REMATCH[1]}"; fi
+        if [[ "$KNOWN" == *" $k "* ]]; then
+            printf -v "$k" '%s' "$v"
+            continue
+        fi
+    fi
+    echo "Ignoring line $n of $CONF: not a setting this Remote Rx knows" >&2
+done < "$CONF"
 
 : "${LYNX_HOST:?LYNX_HOST not set in $CONF}"
 : "${FREQ:?FREQ not set in $CONF}"
