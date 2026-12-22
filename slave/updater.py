@@ -305,6 +305,18 @@ def last_result(path=None):
     return st if st.get("result") else None
 
 
+def planned_restart(state_path):
+    """A restart on purpose (new settings to apply) while a new version is on
+    probation: the next start isn't a failed one, so it doesn't count."""
+    st = load_state(state_path)
+    if st and not st.get("confirmed"):
+        st["planned"] = True
+        try:
+            save_state(state_path, st)
+        except OSError:
+            pass
+
+
 def startup_check(repo, state_path, log=print):
     """Called at every start. Returns (rolled_back, message or None).
 
@@ -317,7 +329,9 @@ def startup_check(repo, state_path, log=print):
     if not st or st.get("confirmed"):
         return False, None
 
-    attempts = int(st.get("attempts") or 0) + 1
+    # A restart asked for (settings to apply) isn't a failed start.
+    attempts = int(st.get("attempts") or 0) + (0 if st.pop("planned", False) else 1)
+    attempts = max(attempts, 1)
     st["attempts"] = attempts
     prev, new = st.get("prev"), st.get("new")
 

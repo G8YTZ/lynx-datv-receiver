@@ -411,7 +411,7 @@ class StatusSender(threading.Thread):
         # "CFG <version>": the settings we are running, so the repeater
         # knows whether to send newer ones. "CFG -": no key, so none can
         # be applied here.
-        cfg_line = f"CFG {self.args.settings_version}" if self.args.key else "CFG -"
+        cfg_line = lambda: f"CFG {self.args.settings_version}" if self.args.key else "CFG -"
         # "VER <commit> <branch>": what code this Remote Rx is running,
         # so the repeater can say whether it is behind. Fixed two
         # fields, "-" when unknown, so the parser never has to guess.
@@ -451,7 +451,7 @@ class StatusSender(threading.Thread):
             snap = self.tuner.snapshot()
             rx = build_status_line(snap, self.args.freq)
             payload = f"{site}\n{rx}" if site else rx
-            payload += ("\n" + cfg_line + "\n" + ver_line + "\n" + tun_line
+            payload += ("\n" + cfg_line() + "\n" + ver_line + "\n" + tun_line
                         + "\n" + net_info.heartbeat_line())
             wifi = wifi_line()
             if wifi:
@@ -567,16 +567,27 @@ class SettingsReceiver(threading.Thread):
                     print(f"[settings] {n} Wi-Fi network(s) from the hub, passed to lynx-wifi")
             except OSError as e:
                 print(f"[settings] could not keep the Wi-Fi networks: {e}", file=sys.stderr)
+            before = load_settings(self.args.settings_file)
             try:
                 save_settings(self.args.settings_file, st)
             except OSError as e:
                 print(f"[settings] could not save {self.args.settings_file}: {e}",
                       file=sys.stderr)
                 continue
+            if before and {k: v for k, v in before.items() if k != "v"} == \
+                    {k: v for k, v in st.items() if k != "v"}:
+                # Only its Wi-Fi changed (taken out above, for lynx-wifi):
+                # nothing here to restart for. A restart for each Use now,
+                # Test or Apply cost the picture every time, and during an
+                # update's trial three of them rolled a good version back.
+                self.args.settings_version = st["v"]
+                print(f"[settings] version {st['v']} from {addr[0]}: Wi-Fi only, no restart needed")
+                continue
             print(f"[settings] version {st['v']} from {addr[0]}: "
                   f"{st['freq_khz']} kHz, {st['sr']} ({self.args.sr_units}), "
                   f"name {st['name']!r}, locator {st['locator']!r} "
                   f"- saved, restarting to apply")
+            updater.planned_restart(self.args.update_file)
             self.on_new()
             return
 
