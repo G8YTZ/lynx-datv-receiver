@@ -234,13 +234,14 @@ def resolve(host: str, port: int):
 
 CODE_FILE = "/etc/lynx-join-code"     # the hub's members' joining code, root only
 
-# The joining code: where the hub is, and the proof of membership, in one
-# code a member types (sent to them by the hub's admin; the hub's address is
-# then in no image or file anyone can download). 18 bytes: version 1, IPv4
-# address, control port, 10 random bytes (80 bits: not to be guessed, even
-# offline from a captured request), first byte of sha256 of those 17;
-# base32 in an alphabet with no I, O, 0 or 1: 29 characters, in groups of 4.
-CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+# The joining code ("Enigma code", Justin, 22 Dec 2026): where the hub is,
+# and the proof of membership, in one code a member types (sent to them by
+# the hub's admin; the hub's address is then in no image or file anyone can
+# download). 20 bytes: version 1, IPv4 address, control port, 12 random bytes
+# (96 bits: not to be guessed, even offline from a captured request), first
+# byte of sha256 of those 19; written as 35 letters A-Z (base 26), in groups
+# of five like an Enigma message. Case, spaces and dashes don't matter.
+CODE_LETTERS = 35
 
 
 def norm_join_code(text: str) -> str:
@@ -248,27 +249,31 @@ def norm_join_code(text: str) -> str:
 
 
 def make_join_code(ip: str, port: int, secret: bytes) -> str:
-    if len(secret) != 10:
-        raise ValueError("10 random bytes")
+    if len(secret) != 12:
+        raise ValueError("12 random bytes")
     b = bytes([1]) + socket.inet_aton(ip) + int(port).to_bytes(2, "big") + secret
     b += hashlib.sha256(b).digest()[:1]
-    n, bits = int.from_bytes(b, "big") << 1, len(b) * 8 + 1     # 145 bits: 29 characters
-    out = "".join(CODE_ALPHABET[(n >> (bits - 5 * (i + 1))) & 31] for i in range(bits // 5))
-    return "-".join(out[i:i + 4] for i in range(0, len(out), 4))
+    n, out = int.from_bytes(b, "big"), ""
+    for _ in range(CODE_LETTERS):
+        n, d = divmod(n, 26)
+        out = chr(65 + d) + out
+    return " ".join(out[i:i + 5] for i in range(0, CODE_LETTERS, 5))
 
 
 def read_join_code(text: str):
     """(host, port, normalised code) from a typed code; ValueError if it
-    isn't one (a mistyped character fails the check byte)."""
+    isn't one (a mistyped letter fails the check byte)."""
     c = norm_join_code(text)
-    if len(c) != 29 or any(ch not in CODE_ALPHABET for ch in c):
-        raise ValueError("a joining code is 29 letters and digits in groups of 4, as the hub's admin sent it")
+    if len(c) != CODE_LETTERS or not re.match(r"^[A-Z]+$", c):
+        raise ValueError(f"an Enigma code is {CODE_LETTERS} letters, in groups of five, as the hub's admin sent it")
     n = 0
     for ch in c:
-        n = n * 32 + CODE_ALPHABET.index(ch)
-    b = (n >> 1).to_bytes(18, "big")
-    if b[0] != 1 or hashlib.sha256(b[:17]).digest()[:1] != b[17:]:
-        raise ValueError("that joining code has a mistake in it: check each character")
+        n = n * 26 + ord(ch) - 65
+    if n >> 160:
+        raise ValueError("that Enigma code has a mistake in it: check each letter")
+    b = n.to_bytes(20, "big")
+    if b[0] != 1 or hashlib.sha256(b[:19]).digest()[:1] != b[19:]:
+        raise ValueError("that Enigma code has a mistake in it: check each letter")
     return socket.inet_ntoa(b[1:5]), int.from_bytes(b[5:7], "big"), c
 
 
@@ -320,7 +325,7 @@ def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
             data, src = s.recvfrom(4096)
         except socket.timeout:
             if not code and not said_no_answer:
-                print("  No answer yet. A hub ignores a receiver without its members' joining code:"
+                print("  No answer yet. A hub ignores a receiver without its Enigma code (the joining code):"
                       + (" is the code right?" if member_code else " give it after the hub's name.")
                       + " Is the hub set up with a control port?")
                 said_no_answer = True
@@ -381,7 +386,7 @@ def join(host: str, port: int, me: dict, hub_key: str = "", auto: bool = False,
             print("  The hub's page refused this receiver.")
             return None
         elif parts[1] == "nocode" and not hub_key:
-            print("  The hub says the joining code isn't right: ask for the current one.")
+            print("  The hub says the Enigma code isn't right: ask its admin for the current one.")
             raise SystemExit(4)
     print(f"  Nobody approved it in {wait_min:g} minutes." + ("" if auto else " Run this again to retry."))
     return None
