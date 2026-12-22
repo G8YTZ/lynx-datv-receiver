@@ -36,6 +36,8 @@ STATE = "/var/lib/lynx-wifi/state.json"
 HUB_OK = "/dev/shm/lynx-slave-hub-ok"
 HUB_SEEN = "/dev/shm/lynx-slave-hub-seen"  # the hub answered, though it refused us
 HUB_CONNECT = "/dev/shm/lynx-slave-hub-connect"   # touched at each fresh SRT connection
+SRT_MSG = "/dev/shm/lynx-slave-srt-msg"           # srt-live-transmit's last word
+ASK_FOR = 600              # a Use now or Test older than this is stale: not acted on
 STATUS = "/dev/shm/lynx-wifi-status"      # for the heartbeat: what the hub's page shows
 PREFIX = "lynx-wifi-"
 RESCUE_AFTER = 180          # seconds without the hub before trying another network
@@ -127,12 +129,28 @@ def apply_pending(st):
         log(f"can't read {PENDING}: {e}")
         os.remove(PENDING)
         return
+    # Only a fresh request: settings sent again later (after an update, or a
+    # hub restart) still carry this morning's Use now, which must not move
+    # the receiver again by itself (22 Dec 2026).
+    fresh = lambda r: time.time() - int(r.get("at", 0) or 0) < ASK_FOR
     use = want.get("use") or {}
     if use.get("ssid") and int(use.get("at", 0) or 0) > int(st.get("used_at", 0) or 0):
-        st["use"] = use                 # switched to below, once the profiles are in
+        st["used_at"] = int(use.get("at", 0) or 0)
+        if fresh(use):
+            st["use"] = use             # switched to below, once the profiles are in
+        else:
+            log(f"ignoring an old request to use '{use['ssid']}'")
     t = want.get("test") or {}
     if t.get("ssid") and int(t.get("at", 0) or 0) > int(st.get("tested_at", 0) or 0):
-        st["test"] = t
+        st["tested_at"] = int(t.get("at", 0) or 0)
+        if fresh(t):
+            st["test"] = t
+        else:
+            log(f"ignoring an old request to test '{t['ssid']}'")
+    # Both at once (settings that carried each): only the newer one counts.
+    if st.get("use") and st.get("test"):
+        older = "use" if int(st["use"].get("at", 0) or 0) < int(st["test"].get("at", 0) or 0) else "test"
+        log(f"ignoring the older request to {older} '{st.pop(older)['ssid']}'")
     if want.get("networks") is None:
         os.remove(PENDING)
         asked = set(want.get("remove") or [])
@@ -224,9 +242,67 @@ def join(st, name, ssid):
     out = (r.stderr or r.stdout).strip()
     if r.returncode == 0:
         auth[ssid] = "ok"
+        fresh_call()
     elif re.search(r"secrets were required|802-1x|supplicant|wrong.*(key|password)|psk", out, re.I):
         auth[ssid] = "failed"
     return r.returncode == 0, out
+
+
+def net_ready():
+    """An address and a default route: the new network is up."""
+    a = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True).stdout
+    r = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True).stdout
+    return bool(a.strip()), bool(r.strip())
+
+
+def fresh_call():
+    """A fresh SRT call from the network just joined. srt-live-transmit keeps
+    retrying from the socket it had, and on Starlink it never connected after
+    a change of Wi-Fi, though the same call went through at once back on the
+    first network (22 Dec 2026). Waits for an address and route first, then
+    ends the old one; lynx-slave starts another at once."""
+    for _ in range(20):
+        if all(net_ready()):
+            break
+        time.sleep(1)
+    subprocess.run(["pkill", "-x", "srt-live-transmit"], capture_output=True)
+
+
+def hub_udp():
+    """Does the hub answer on its control port from here? (UDP both ways.)
+    Asks to follow a receiver that doesn't exist: the hub says no, harmlessly."""
+    import socket
+    try:
+        with open(SETTINGS) as f:
+            saved = json.load(f) or {}
+    except (OSError, ValueError):
+        saved = {}
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from remote_common import hub_hosts, hub_host_index
+        hosts = hub_hosts(saved, conf_value("LYNX_HOST"))
+        host = hosts[hub_host_index() % len(hosts)]
+    except Exception:
+        host = conf_value("LYNX_HOST")
+    port = int(saved.get("hub_control_port") or conf_value("HUB_CONTROL_PORT") or 9930)
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(3)
+        for _ in range(2):
+            s.sendto(b"LXH1 sub lynx-probe\n", (host, port))
+            try:
+                if s.recv(200).startswith(b"LXH1 "):
+                    return True
+            except socket.timeout:
+                pass
+        return False
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
 
 
 def reached_since(t):
@@ -248,11 +324,48 @@ def reached_since(t):
     return False
 
 
-def note(st, what, ssid, result, other=None):
+def note(st, what, ssid, result, other=None, why=None, detail=None):
     """The last thing asked of the Wi-Fi and how it ended, for the hub's page."""
     st["last"] = {"what": what, "ssid": ssid, "result": result, "at": int(time.time()),
-                  **({"other": other} if other else {})}
-    log(f"{what} '{ssid}': {result}" + (f" ({other})" if other else ""))
+                  **({"other": other} if other else {}), **({"why": why} if why else {}),
+                  **({"detail": detail} if detail else {})}
+    log(f"{what} '{ssid}': {result}" + (f" ({other})" if other else "") +
+        (f", because {why}" if why else "") + (f": {detail}" if detail else ""))
+
+
+def why_no_hub(since):
+    """Why the hub wasn't reached on this network since a time: a short word
+    for the page, and the detail behind it. Checked while still on it."""
+    import socket
+    def newer(f):
+        try:
+            return os.path.getmtime(f) > since
+        except OSError:
+            return False
+    try:
+        msg = open(SRT_MSG).read().strip() if newer(SRT_MSG) else ""
+    except OSError:
+        msg = ""
+    if newer(HUB_CONNECT):
+        return "lost", msg                      # reached it, then lost it
+    if newer(HUB_SEEN):
+        return "refused", msg                   # the hub answered, but said no
+    addr, route = net_ready()
+    if not addr:
+        return "noaddress", "no IPv4 address from this network"
+    if not route:
+        return "noroute", "no default route on this network"
+    host = conf_value("LYNX_HOST")
+    try:
+        if host:
+            socket.getaddrinfo(host, None)
+    except OSError as e:
+        return "nodns", f"{host}: {e}"
+    if not internet_ok():
+        return "nointernet", "can't reach 1.1.1.1, 8.8.8.8 or 9.9.9.9"
+    if not hub_udp():
+        return "nohubudp", "the hub doesn't answer on its control port from here"
+    return "nohub", msg
 
 
 def test_network(st):
@@ -273,6 +386,13 @@ def test_network(st):
         note(st, "test", t["ssid"], "missing")
         return
     if name == cur:
+        # Already on it. Just switched to it, the old network's "ok" says
+        # nothing about this one (a false pass, 22 Dec 2026): wait for a
+        # connection made since.
+        since = st.get("switched_at", 0) if time.time() - st.get("switched_at", 0) < SETTLE else None
+        if since is not None:
+            st["test"] = t                  # ask again next run
+            return
         tests[t["ssid"]] = "hub" if now_ok() else "nohub"
         note(st, "test", t["ssid"], tests[t["ssid"]])
         return
@@ -293,12 +413,15 @@ def test_network(st):
             time.sleep(5)
         tests[t["ssid"]] = result
         log(f"test: '{t['ssid']}' joined; {'reached' if result == 'hub' else 'did not reach'} the hub")
+        if result != "hub":
+            t["why"] = why_no_hub(start)          # while still on it
     back = ""
     if cur:
         ok_back, out = join(st, cur, profiles[cur]["ssid"])
         st["switched_at"] = time.time()
         back = profiles[cur]["ssid"] if ok_back else f"couldn't rejoin {profiles[cur]['ssid']}: {out[:60]}"
-    note(st, "test", t["ssid"], tests[t["ssid"]], back)
+    why, detail = t.get("why") or (None, None)
+    note(st, "test", t["ssid"], tests[t["ssid"]], back, why, detail)
 
 
 def use_now(st):
@@ -321,6 +444,7 @@ def use_now(st):
     if cur and now_ok():
         st["last_good"] = cur
     st["switched_at"], st["tried"], st["trial"] = time.time(), [name], name
+    st.pop("recalled", None)
     log(f"switching to '{use['ssid']}' as asked; back to '{st.get('last_good')}' if it can't reach the hub")
     ok, out = join(st, name, use["ssid"])
     if not ok:
@@ -428,6 +552,10 @@ def rescue(st):
             note(st, "use", last.get("ssid"), "hub")
     elif trial:
         ok_at = 0                       # the old connection's "ok" doesn't count for it
+        if now - st.get("switched_at", now) > 45 and not st.get("recalled"):
+            st["recalled"] = True
+            log(f"no SRT connection on '{cur}' yet: calling the hub afresh")
+            fresh_call()
     if now - ok_at < 60:
         if cur and st.get("last_good") != cur:
             st["last_good"] = cur
@@ -459,19 +587,20 @@ def rescue(st):
     nxt = next((n for n in candidates if n != cur and n not in tried), None)
     if nxt is None:
         tried, nxt = [], next(n for n in candidates if n != cur)
-    log((f"'{cur}' hasn't reached the hub in {now - st.get('switched_at', now):.0f}s since switching to it" if trial
+    log((f"'{cur}' (switched to as asked) has no hub" if trial
           else f"no hub for {quiet:.0f}s on '{cur or 'no Wi-Fi'}'") + f": trying '{nxt}' ({profiles[nxt]['ssid']})")
     st["tried"] = tried + [nxt]
-    st["switched_at"] = now
     was = profiles.get(cur, {}).get("ssid") if cur else None
+    why, detail = why_no_hub(st.get("switched_at", 0) if trial else ok_at)   # asked while still on it
+    st["switched_at"] = now
     ok, out = join(st, nxt, profiles[nxt]["ssid"])
     if not ok:
         log(f"'{nxt}' didn't connect: {out}")
     elif trial:
         st.pop("trial", None)
-        note(st, "use", was, "back", profiles[nxt]["ssid"])
+        note(st, "use", was, "back", profiles[nxt]["ssid"], why, detail)
     else:
-        note(st, "moved", profiles[nxt]["ssid"], "nohub", was)
+        note(st, "moved", profiles[nxt]["ssid"], "nohub", was, why, detail)
 
 
 def main():

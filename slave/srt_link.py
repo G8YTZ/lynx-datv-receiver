@@ -154,6 +154,9 @@ HUB_SEEN_FILE = "/dev/shm/lynx-slave-hub-seen"
 # connection can still read as up for a few seconds, so lynx-wifi asks for a
 # connection made since the change before it calls a network good.
 HUB_CONNECT_FILE = "/dev/shm/lynx-slave-hub-connect"
+# srt-live-transmit's last word that wasn't routine (passphrase masked): why
+# a network that should reach the hub didn't, for lynx-wifi to report.
+SRT_MSG_FILE = "/dev/shm/lynx-slave-srt-msg"
 
 
 def mark_seen():
@@ -218,6 +221,12 @@ class SrtSender(threading.Thread):
                     # carries on reading UDP and throwing it away for ever.
                     # So a disconnect means start a fresh caller.
                     low = line.lower()
+                    if line and not line.startswith("Media path"):
+                        try:
+                            with open(SRT_MSG_FILE, "w") as fh:
+                                fh.write(line[:200] + "\n")
+                        except OSError:
+                            pass
                     if "reject" in low:
                         mark_seen()
                     if "connected" in low and "disconnected" not in low:

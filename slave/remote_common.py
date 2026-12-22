@@ -171,8 +171,10 @@ def last_field(last) -> str:
         return "-"
     q = lambda t: quote(str(t), safe="")
     f = [q(last["what"]), q(last.get("ssid", "")), q(last.get("result", "")), str(int(last.get("at") or 0))]
-    if last.get("other"):
-        f.append(q(last["other"]))
+    if last.get("other") or last.get("why"):
+        f.append(q(last.get("other") or ""))
+    if last.get("why"):
+        f += [q(last["why"]), q(str(last.get("detail") or "")[:80])]
     return ":".join(f)
 
 
