@@ -111,6 +111,10 @@ for name, s in {"setup": dict(ap="Lynx-Rx-AB12"), "code": dict(name="lynx-rx-ab1
                 "starting": {}}.items():
     shots[name] = oled.picture(None, s)
 assert len({b"".join(c.shifted(0)) for c in shots.values()}) == len(shots), "two screens look the same"
+# Yellow above row 16, blue below: no letter may be part one, part the other.
+for name, c in shots.items():
+    rows = [any(c.pages[y >> 3][x] >> (y & 7) & 1 for x in range(128)) for y in range(64)]
+    assert not (rows[15] and rows[16]) and not any(rows[13:16]), name
 print("ok  every screen")
 
 # From the receiver to the display through the file between them.

@@ -27,7 +27,7 @@ On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and wa
 
 ## A small display (optional)
 
-A 128 x 64 OLED with four pins (I2C), 0.96" (SSD1306) or 1.3" (SH1106), shows the callsign, MER, level and whether the picture is reaching the hub; during set-up, which Wi-Fi to join and the six-digit code. Fit it with the power off:
+A 128 x 64 OLED with four pins (I2C), 0.96" (SSD1306 or SSD1315) or 1.3" (SH1106), shows the callsign, MER, level and whether the picture is reaching the hub; during set-up, which Wi-Fi to join and the six-digit code. Fit it with the power off:
 
 | Display | Pi pin |
 |---|---|

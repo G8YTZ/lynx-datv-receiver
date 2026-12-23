@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """A small display on a Remote Rx: is it locked, and is it streaming?
 
-A 128 x 64 OLED on the Pi's I2C pins, 0.96" (SSD1306) or 1.3" (SH1106).
+A 128 x 64 OLED on the Pi's I2C pins, 0.96" (SSD1306 or SSD1315, which takes
+the same commands) or 1.3" (SH1106). Some 0.96" ones are yellow for the top 16
+rows and blue below, so no line of text crosses from row 15 to row 16.
 Asked for by Ian G8XZD, the first outside tester, 23 Dec 2026.
 
     VCC -> pin 1 (3.3 V)     SDA -> pin 3
@@ -111,7 +113,7 @@ def bar(c, s):
 def message(top, big="", lines=(), foot=""):
     c = Canvas()
     centre(c, 0, top, "bold")
-    y = 14
+    y = 14 if big else 16
     if big:
         centre(c, y, big, "big")
         y += 20
