@@ -526,6 +526,7 @@ def main():
                                     (f"publish:{args.hub_name}:{args.hub_token}" if args.hub_name else args.name), stop,
                                     passphrase=args.srt_passphrase)
         sender.start()
+        status.srt_sender, status.srt_aligner = sender, aligner
 
     # TS straight to the repeater rather than to localhost and forwarded.
     # One fewer process, and Longmynd only emits a transport stream while

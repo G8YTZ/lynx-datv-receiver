@@ -25,6 +25,21 @@ On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and wa
 | Double beat | On the internet, waiting for Approve or calling the hub |
 | Steady | Connected to the hub |
 
+## A small display (optional)
+
+A 128 x 64 OLED with four pins (I2C), 0.96" (SSD1306) or 1.3" (SH1106), shows the callsign, MER, level and whether the picture is reaching the hub; during set-up, which Wi-Fi to join and the six-digit code. Fit it with the power off:
+
+| Display | Pi pin |
+|---|---|
+| VCC | 1 (3.3 V) |
+| SDA | 3 |
+| SCL | 5 |
+| GND | 9 |
+
+Go by the names on the display, not their order: some makers swap VCC and GND. It is found by itself within half a minute, and nothing changes on a receiver without one. If the picture is two dots out or has rubbish down one edge, it guessed the chip wrong: put `OLED="sh1106"` or `OLED="ssd1306"` in `/etc/lynx-slave.conf`. `flip` turns it upside down (`OLED="sh1106 flip"`), and `off` turns it off. `sudo python3 slave/oled.py --test` says what it found (stop `lynx-setup` first).
+
+**STREAMING** means locked, connected, and stream data going out since the last look. It doesn't mean that anyone is watching.
+
 ## It never needs a visit
 
 - If no Wi-Fi it knows works for 2 minutes, or nothing has reached the internet for 10, the set-up page comes back by itself. While it is up, the known networks are tried again every 3 minutes, unless someone is using the page, so a slow router after a power cut mends itself.

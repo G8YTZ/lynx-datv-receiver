@@ -502,9 +502,10 @@ def main():
     # Longmynd needs is not started at all.
     if args.transport == "srt":
         ts_host, ts_port = "127.0.0.1", srt_link.ALIGNED_LOCAL_PORT
-        srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
+        status.srt_sender = srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
                            (f"publish:{args.hub_name}:{args.hub_token}" if args.hub_name else args.name), stop,
-                           passphrase=args.srt_passphrase).start()
+                           passphrase=args.srt_passphrase)
+        status.srt_sender.start()
     else:
         ts_host, ts_port = args.host, args.video_port
 

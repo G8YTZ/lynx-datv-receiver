@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -383,6 +384,33 @@ def build_site_line(name, locator) -> str:
     return f"SITE {locator or '-'} {name}"
 
 
+# What this Remote Rx is doing, for its own small display (oled.py). In
+# memory, never on the card.
+LOCAL_STATUS_FILE = "/dev/shm/lynx-slave-status.json"
+
+
+def write_local_status(snap, args, sender=None, sent=None, dbm=None, fault="", path=LOCAL_STATUS_FILE):
+    """streaming: locked, connected, and the count of pieces handed to SRT
+    went up since last time. sent None means this source doesn't count them,
+    and locked and connected have to do. Never raises: the heartbeat's thread
+    calls this, and a display is not worth losing that for."""
+    try:
+        if getattr(args, "tuner_kind", "") == "picotuner_nodriver":
+            fault = fault or "No driver for it"
+        # Plain UDP can't tell whether anyone is there: None, not False.
+        linked = bool(sender.connected) if sender else None
+        d = {k: snap.get(k) for k in ("locked", "callsign", "frequency_khz", "mer_db", "snr_db")}
+        d.update(freq=args.freq, sr=args.sr, units=args.sr_units, hub=bool(args.hub_name),
+                 linked=linked, streaming=bool(snap.get("locked") and linked and sent is not False),
+                 dbm=dbm, fault=fault)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, path)
+    except Exception as e:
+        print(f"[status] local status: {e}", file=sys.stderr)
+
+
 class StatusSender(threading.Thread):
     """Sends the heartbeat, independently of everything else.
 
@@ -405,6 +433,10 @@ class StatusSender(threading.Thread):
         self.quality_builder = quality_builder
         self.running = True
         self.sent = 0
+        # Set by the source once it has them: see write_local_status.
+        self.srt_sender = None
+        self.srt_aligner = None
+        self._pieces = 0
         # Bound now, so the settings receiver can listen on it from the
         # start: the repeater replies to the address and port our
         # heartbeat comes from, which is what gets through NAT.
@@ -473,6 +505,8 @@ class StatusSender(threading.Thread):
             fault = getattr(self.tuner, "fault", "")
             if fault:
                 payload += "\n" + f"FLT {quote(fault[:120], safe='')}"
+            quality = self.quality_builder(snap)
+            self.local_status(snap, quality, fault)
             try:
                 sock.sendto((status_head + payload + "\n").encode(), status_to)
                 self.sent += 1
@@ -484,7 +518,6 @@ class StatusSender(threading.Thread):
                 # A hub keeps the last one it was sent, so with nothing to
                 # say it is told so: a tuner taken away went on showing the
                 # signal it last had (22 Dec 2026).
-                quality = self.quality_builder(snap)
                 if quality or hub:
                     sock.sendto((quality_head + quality + "\n").encode(),
                                 quality_to)
@@ -494,6 +527,14 @@ class StatusSender(threading.Thread):
                 # anything.
                 print(f"[status] send failed ({e}) - continuing", file=sys.stderr)
             time.sleep(self.args.interval)
+
+    def local_status(self, snap, quality, fault):
+        moved = None
+        if self.srt_aligner is not None:
+            n = self.srt_aligner.datagrams
+            moved, self._pieces = n > self._pieces, n
+        m = re.search(r"(?m)^\$85,(-?\d+)", quality or "")
+        write_local_status(snap, self.args, self.srt_sender, moved, int(m.group(1)) if m else None, fault)
 
 
 class SettingsReceiver(threading.Thread):

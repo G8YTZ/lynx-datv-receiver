@@ -52,6 +52,11 @@ sys.dont_write_bytecode = True     # runs as root, in a checkout that must stay 
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 import join_hub                                                 # noqa: E402
 import lynx_wifi                                                # noqa: E402
+try:
+    import oled                                                 # noqa: E402
+except Exception as e:                  # a display is optional; the set-up page is not
+    oled = None
+    print(f"display: {type(e).__name__}: {e}", flush=True)
 
 CONF = join_hub.CONF
 STATE = "/var/lib/lynx-setup/state.json"
@@ -842,7 +847,15 @@ def handler(s):
 
 
 def code_time():
-    return max(os.path.getmtime(os.path.join(HERE, f)) for f in ("lynx_setup.py", "lynx_wifi.py", "join_hub.py"))
+    return max(os.path.getmtime(os.path.join(HERE, f)) for f in ("lynx_setup.py", "lynx_wifi.py", "join_hub.py", "oled.py", "oled_font.py")
+               if os.path.exists(os.path.join(HERE, f)))
+
+
+def for_display(s):
+    """What the small display needs to know that the receiver doesn't."""
+    return {"name": s.name, "ap": s.ap_ssid if s.ap_up else "",
+            "joining": not lynx_wifi.conf_value("HUB_NAME"),
+            "code": s.joiner.code, "refused": s.joiner.refused}
 
 
 def main():
@@ -855,6 +868,8 @@ def main():
     srv = http.server.ThreadingHTTPServer(("", HTTP_PORT), handler(s))
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    if oled:
+        oled.Panel(setup=lambda: for_display(s), conf=lambda: lynx_wifi.conf_value("OLED"), log=log).start()
     while True:
         try:
             s.tick()
