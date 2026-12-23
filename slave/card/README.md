@@ -23,7 +23,9 @@ On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and wa
 |---|---|
 | Blinking evenly | Its set-up Wi-Fi is up |
 | Double beat | On the internet, waiting for Approve or calling the hub |
-| Steady | Connected to the hub |
+| Steady | Connected to the hub, no signal |
+| Fast flash | Locked, and the picture is going to the hub |
+| Short flash every 2 seconds | Connected to the hub, but the tuner isn't working |
 
 ## A small display (optional)
 

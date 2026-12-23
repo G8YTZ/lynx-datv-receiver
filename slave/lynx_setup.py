@@ -297,18 +297,38 @@ def busy(on):
         pass
 
 
+LED_DIRS = ("/sys/class/leds/ACT", "/sys/class/leds/led0")
+FLASH = {"set-up": (500, 500), "streaming": (80, 80), "no tuner": (80, 1900)}     # ms on, ms off
+
+
 def led(how):
-    """The Pi's green light: "timer" blinks steadily (set-up page up),
-    "heartbeat" beats (waiting for Approve), "default-on" is on (hub reached)."""
-    for d in ("/sys/class/leds/ACT", "/sys/class/leds/led0"):
+    """The Pi's green light, the only one a Zero 2 W has: "set-up" blinks
+    evenly (its page is up), "heartbeat" beats (waiting for Approve),
+    "default-on" is on (hub reached, no signal), "streaming" flashes fast
+    (locked, and the picture is going to the hub), "no tuner" is a short
+    flash every two seconds."""
+    trigger = "timer" if how in FLASH else how
+    for d in LED_DIRS:
         try:
             with open(d + "/trigger", "r+") as f:
-                if f"[{how}]" not in f.read():
+                if f"[{trigger}]" not in f.read():
                     f.seek(0)
-                    f.write(how)
+                    f.write(trigger)
+            for name, ms in zip(("delay_on", "delay_off"), FLASH.get(how, ())):
+                with open(f"{d}/{name}", "r+") as f:
+                    if f.read().strip() != str(ms):
+                        f.seek(0)
+                        f.write(str(ms))
             return
         except OSError:
             pass
+
+
+def led_on_hub(st):
+    """Which of them, once the hub is reached. st is the receiver's own
+    status, None if it isn't saying (or an older one, that never did)."""
+    st = st or {}
+    return "no tuner" if st.get("fault") else "streaming" if st.get("streaming") else "default-on"
 
 
 class Setup:
@@ -453,7 +473,7 @@ class Setup:
         now = time.time()
         if self.ap_up:
             busy(True)
-            led("timer")
+            led("set-up")
             with lock:
                 r, self.request = self.request, None
             if r:
@@ -482,7 +502,7 @@ class Setup:
         if up and self.net_ok:
             self.down_since = None
             joined = bool(lynx_wifi.conf_value("HUB_NAME"))
-            led("default-on" if joined and lynx_wifi.now_ok() else "heartbeat")
+            led(led_on_hub(oled and oled.read_status()) if joined and lynx_wifi.now_ok() else "heartbeat")
             if not joined:
                 self.joiner.keep_asking()
                 if self.joiner.wrong_code:      # only a person can put that right
