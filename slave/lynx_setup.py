@@ -22,6 +22,11 @@ minutes, because the usual cause is a router slower to start than the Pi.
 The Wi-Fi password goes into NetworkManager on this card and nowhere else:
 not to the hub, not to a log, not to the page again.
 
+Nothing listens on the site's own network (Justin, 24 Dec 2026: "I don't
+want any open ports"). The page exists only while the set-up Wi-Fi is up, and
+only on that Wi-Fi's address. How it is getting on shows on the Pi's green
+light, on a display if there is one, and on the hub.
+
 Who does what: lynx_wifi.py moves between networks that connect but don't
 reach the hub. This steps in when nothing connects at all, or nothing has
 reached the internet for ten minutes. While it does, BUSY is fresh and
@@ -40,6 +45,7 @@ import re
 import secrets
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -207,6 +213,13 @@ def ssh_key(src="/boot/firmware/authorized_keys", home="/home/pi"):
     log("SSH is on, for the key on the card")
 
 
+def name_service():
+    """The .local name is only of use to somebody with SSH: without it, off,
+    so that nothing listens. Cards made before 24 Dec 2026 have it on."""
+    ssh, _ = run("systemctl", "is-enabled", "--quiet", "ssh")
+    run("systemctl", *(("enable", "--now") if ssh else ("disable", "--now")), "avahi-daemon.socket", "avahi-daemon.service")
+
+
 KNUCKER = "/home/pi/knucker/CombiTunerExpress"
 KNUCKER_URL = ("https://raw.githubusercontent.com/BritishAmateurTelevisionClub/"
                "ryde-build/master/configs/dvbt/CombiTunerExpress")
@@ -347,6 +360,7 @@ class Setup:
         self.joiner = Joiner()
         self.no_hub = False                     # the page came back because the hub never answered
         self.driver_at = 0                      # when to look for a Knucker next
+        self.web = None                         # the page's server, while its Wi-Fi is up
 
     # -------------------------------------------------- its own Wi-Fi
     def start_ap(self):
@@ -361,6 +375,8 @@ class Setup:
         ok, out = run("nmcli", "-w", "40", "connection", "up", AP, timeout=60)
         self.ap_up, self.ap_since, self.used_at = ok, time.time(), 0
         self.down_since = None
+        if ok:
+            self.open_page()
         log(f"set-up Wi-Fi {self.ap_ssid} is up: http://{AP_ADDR}" if ok
             else f"the set-up Wi-Fi didn't start: {out}")
         if not ok:
@@ -371,7 +387,26 @@ class Setup:
     def stop_ap(self):
         busy(True)
         self.ap_up = False
+        self.close_page()
         run("nmcli", "connection", "down", AP)
+
+    def open_page(self):
+        """Tried again every tick while the set-up Wi-Fi is up: without the
+        page there would be no way in."""
+        if self.web:
+            return
+        try:
+            self.web = PageServer((AP_ADDR, HTTP_PORT), handler(self))
+        except OSError as e:
+            log(f"the set-up page can't start: {e}")
+            return
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+
+    def close_page(self):
+        web, self.web = self.web, None
+        if web:
+            web.shutdown()                      # an answer on its way still goes
+            web.server_close()
 
     def held(self):
         now = time.time()
@@ -474,6 +509,7 @@ class Setup:
         if self.ap_up:
             busy(True)
             led("set-up")
+            self.open_page()
             with lock:
                 r, self.request = self.request, None
             if r:
@@ -749,28 +785,8 @@ def joining_page(s, ssid):
 <p>This set-up Wi-Fi, <b>{e(s.ap_ssid)}</b>, now switches off, so your phone goes back to its usual Wi-Fi.</p>
 <div class="box"><p><b>If it stays off, you’re done.</b> The receiver is asking the hub to let it in, and you can leave it switched on.</p></div>
 <div class="box"><p><b>If {e(s.ap_ssid)} comes back within 3 minutes,</b> join it again. The page will say what went wrong.</p></div>
-<p class="dim">It also comes back if the hub doesn’t answer for 10 minutes.</p>
-<p class="dim">To see how it’s getting on, use a phone on {e(ssid)} and open http://{e(s.name)}.local</p>""")
-
-
-def status_page(s):
-    """On the site's own network: how it is getting on. Nothing to press."""
-    e = html.escape
-    if lynx_wifi.conf_value("HUB_NAME"):
-        body = ("<p>Connected to the hub, which looks after it from here. There’s nothing to do.</p>"
-                if lynx_wifi.now_ok() else "<p>It’s approved, and is calling the hub.</p>")
-    elif s.joiner.refused:
-        body = "<p>The hub’s page turned this receiver down. It asks again every hour.</p>"
-    elif s.joiner.code:
-        body = (f'<p>It’s on the internet and waiting to be approved on the hub’s page.</p>'
-                f'<p class="code">{e(s.joiner.code)}</p>'
-                f'<p class="dim">The hub’s page shows the same code beside {e(s.name)}.</p>')
-    else:
-        body = "<p>It’s on the internet and calling the hub.</p>"
-        if s.joiner._quiet > 60:
-            body += (f"<p>The hub hasn’t answered yet. If it stays silent, the set-up Wi-Fi {e(s.ap_ssid)} "
-                     "comes back, and the Enigma code can be changed there.</p>")
-    return page(s.name, f'<h1>{e(s.name)}</h1><div class="box">{body}</div>', refresh=10)
+<div class="box"><p><b>The green light on the Pi shows how it’s getting on.</b> A double beat: on the internet, waiting to be approved. Steady, or a fast flash if there’s a signal: it’s in.</p></div>
+<p class="dim">The set-up Wi-Fi also comes back if the hub doesn’t answer for 10 minutes.</p>""")
 
 
 def checked_form(f):
@@ -805,6 +821,18 @@ def checked_form(f):
             "about": {**hub, **{k: v for k, v in (("NAME", town), ("LOCATOR", loc.upper())) if v}}}
 
 
+class PageServer(http.server.ThreadingHTTPServer):
+    """On the set-up Wi-Fi's own address and no other. Free to take it a
+    moment before NetworkManager has it ready."""
+    daemon_threads = True
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
+        # Not HTTPServer's own, which looks its name up: there is no DNS to ask.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def handler(s):
     class H(http.server.BaseHTTPRequestHandler):
         timeout = 20
@@ -828,8 +856,8 @@ def handler(s):
             return self.headers.get("Host", "").split(":")[0] == AP_ADDR
 
         def do_GET(self):
-            if not s.ap_up:
-                return self.send(status_page(s))
+            if not s.ap_up:                     # just closing
+                return self.send("", 404)
             if not self.ours() or self.path.split("?")[0] != "/":
                 # Every phone's "is there internet?" question lands here, and
                 # being sent elsewhere is what makes it open the page.
@@ -885,9 +913,7 @@ def main():
     s = Setup(first_start())
     run("nmcli", "connection", "down", AP)      # left up by a restart of this service
     busy(False)
-    srv = http.server.ThreadingHTTPServer(("", HTTP_PORT), handler(s))
-    srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    name_service()
     if oled:
         oled.Panel(setup=lambda: for_display(s), conf=lambda: lynx_wifi.conf_value("OLED"), log=log).start()
     while True:

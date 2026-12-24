@@ -108,7 +108,8 @@ cat > /etc/systemd/system/lynx-slave.service.d/plug-and-play.conf <<'UNIT'
 [Service]
 ExecCondition=/bin/grep -q ^HUB_NAME= /etc/lynx-slave.conf
 UNIT
-systemctl enable lynx-setup.service lynx-slave.service lynx-wifi.timer avahi-daemon.service
+# No .local name either, unless SSH is wanted: lynx_setup.py sees to it.
+systemctl enable lynx-setup.service lynx-slave.service lynx-wifi.timer
 
 # Every name a phone asks for on the set-up Wi-Fi is this receiver.
 mkdir -p /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/conf.d

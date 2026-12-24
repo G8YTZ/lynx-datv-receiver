@@ -17,7 +17,7 @@ Raspberry Pi Imager: **Device** Raspberry Pi Zero 2 W, **Operating system** *Use
 
 The code only controls who may add a receiver to the hub. The transmission itself is never encrypted: it stays in clear on the air, for anyone to receive.
 
-On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and waits until someone presses Approve. It stays the same request, with the same code, if it is switched off and on. The code is also shown at `http://lynx-rx-ab12.local` from the site's own network.
+On the hub's Receivers page it appears as `lynx-rx-ab12`, asking to join, and waits until someone presses Approve. It stays the same request, with the same code, if it is switched off and on. A display, if fitted, shows the code too.
 
 | The Pi's green light | |
 |---|---|
@@ -47,7 +47,7 @@ Go by the names on the display, not their order: some makers swap VCC and GND. I
 - If no Wi-Fi it knows works for 2 minutes, or nothing has reached the internet for 10, the set-up page comes back by itself. While it is up, the known networks are tried again every 3 minutes, unless someone is using the page, so a slow router after a power cut mends itself.
 - If it is on the internet but the hub doesn't answer for 10 minutes, the set-up page comes back and says so, and the Enigma code can be changed there without typing the Wi-Fi password again. If nobody does, it goes on asking between pages. A code that carries a private address is refused on the page.
 - A wrong password typed on the page never replaces one that worked.
-- The set-up page can only be used from the receiver's own Wi-Fi. From the site's network there is a status page with nothing to press.
+- **No open ports.** The set-up page exists only while the receiver's own Wi-Fi is up, and only on that Wi-Fi. On the site's network nothing listens: the receiver only calls out. The green light, a display and the hub show how it is getting on.
 - Refused on the hub's page: it asks again every hour.
 - The hub's **Update** updates the set-up page too.
 
@@ -57,7 +57,7 @@ A Knucker needs one thing more, which happens by itself: its driver is fetched f
 
 ## Looking inside
 
-There is no password on the card and SSH is off. To get in, put a public key on the card's boot partition as a file called `authorized_keys`, and start the receiver. Then `ssh pi@lynx-rx-ab12.local`, and `journalctl -u lynx-setup -f`.
+There is no password on the card and SSH is off. To get in, put a public key on the card's boot partition as a file called `authorized_keys`, and start the receiver. That also turns its `.local` name on. Then `ssh pi@lynx-rx-ab12.local`, and `journalctl -u lynx-setup -f`.
 
 ## Building the image
 

@@ -13,6 +13,7 @@ import http.client
 import http.server
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
@@ -140,6 +141,10 @@ class SetupTest(unittest.TestCase):
         ls.knucker_driver = lambda: True
         self.asked = []
         self.s.joiner.keep_asking = lambda: self.asked.append(1)
+        # The page's own server, on an address of its own as on the real thing.
+        serve = ls.PageServer
+        self._server, ls.PageServer = serve, lambda at, h: serve(("127.0.0.9", ls.HTTP_PORT), h)
+        self._port, ls.HTTP_PORT = ls.HTTP_PORT, 18080
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ls.handler(self.s))
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -148,6 +153,8 @@ class SetupTest(unittest.TestCase):
         os.environ["PATH"] = self._path
         self.srv.shutdown()
         self.srv.server_close()
+        self.s.close_page()
+        ls.PageServer, ls.HTTP_PORT = self._server, self._port
 
     # ---- helpers
     def set_code(self, code):
@@ -444,7 +451,43 @@ class SetupTest(unittest.TestCase):
         self.ask("/join", form={"ssid": "Home: 2G", "psk": "correct horse"})
         self.s.tick()
         self.assertEqual(self.ask("/join", form=f)[0], 403, "not from the site's network")
-        self.assertNotIn("<form", self.ask(host="lynx-rx-ab12.local")[2])
+        self.assertEqual(self.ask(host="lynx-rx-ab12.local")[0], 404)
+
+    def reachable(self, addr):
+        try:
+            socket.create_connection((addr, ls.HTTP_PORT), timeout=2).close()
+            return True
+        except OSError:
+            return False
+
+    def test_no_open_port_except_on_its_own_wifi(self):
+        """Justin, 24 Dec 2026: "I don't want any open ports"."""
+        self.assertFalse(self.reachable("127.0.0.9"))
+        self.s.tick()
+        self.assertTrue(self.s.ap_up)
+        self.assertTrue(self.reachable("127.0.0.9"), "the page is there while its Wi-Fi is")
+        self.assertFalse(self.reachable("127.0.0.1"), "and on no other address")
+        self.ask("/join", form={"ssid": "Home: 2G", "psk": "correct horse"})
+        self.s.tick()
+        self.assertFalse(self.s.ap_up)
+        self.assertFalse(self.reachable("127.0.0.9"), "gone with it")
+
+    def test_the_page_is_tried_again(self):
+        """Its port taken for a moment must not leave a site with no way in."""
+        hog = socket.create_server(("127.0.0.9", ls.HTTP_PORT))
+        self.s.tick()
+        self.assertTrue(self.s.ap_up)
+        self.assertIsNone(self.s.web)
+        hog.close()
+        self.s.tick()
+        self.assertTrue(self.reachable("127.0.0.9"))
+
+    def test_the_page_comes_and_goes_many_times(self):
+        for _ in range(20):
+            self.s.start_ap()
+            self.assertTrue(self.reachable("127.0.0.9"))
+            self.s.stop_ap()
+            self.assertFalse(self.reachable("127.0.0.9"))
 
     def test_names_are_escaped(self):
         w = self.world()
