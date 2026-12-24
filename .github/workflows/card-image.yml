@@ -1,0 +1,64 @@
+# Builds the plug-and-play Remote Rx card with slave/card/build-card.sh and
+# publishes it at a fixed address, so that a guide can link to it:
+#
+#   https://github.com/G8YTZ/lynx-datv-receiver/releases/tag/remote-rx-card
+#
+# It runs only on a push to the branch card-image (or by hand, once this is on
+# the default branch). The card's receiver software comes from remote-rx-hub,
+# whatever this branch holds; the build scripts come from this branch.
+# A pre-release, and never "latest": this repository's releases are Lynx's.
+name: Remote Rx card image
+on:
+  push:
+    branches: [card-image]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: card-image
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: What the build needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zerofree mtools parted xz-utils zip
+          df -h / | tail -1
+      - name: Build
+        run: |
+          mkdir out
+          sudo TMPDIR=/var/tmp slave/card/build-card.sh out/lynx-remote-rx.img.xz
+          sudo chown -R "$USER" out
+      - name: Pack for any computer
+        run: |
+          # A zip opens with a double click on a Mac or Windows; an .xz doesn't everywhere.
+          cd out
+          xz -dc lynx-remote-rx.img.xz > lynx-remote-rx.img
+          zip -q -6 lynx-remote-rx.zip lynx-remote-rx.img
+          rm lynx-remote-rx.img
+          unzip -tq lynx-remote-rx.zip
+          sha256sum lynx-remote-rx.zip lynx-remote-rx.img.xz > SHA256SUMS.txt
+          mv lynx-remote-rx.img.xz.txt ABOUT.txt; rm lynx-remote-rx.img.xz.sha256
+          ls -lh; cat SHA256SUMS.txt ABOUT.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "The memory card image for a plug-and-play Remote Rx: a Raspberry Pi Zero 2 W with a MiniTiouner, a USB PicoTuner or a Knucker."
+            echo
+            echo "**Download lynx-remote-rx.zip**, unpack it, and write the .img inside to a microSD card (8 GB or larger) with Raspberry Pi Imager. You need an Enigma code from the hub's administrator to join a receiver to the hub; there is none in the image, nor any password or key."
+            echo
+            echo '```'; cat out/ABOUT.txt; echo; cat out/SHA256SUMS.txt; echo '```'
+          } > notes.md
+          if gh release view remote-rx-card >/dev/null 2>&1; then
+            gh release edit remote-rx-card --notes-file notes.md --prerelease
+          else
+            gh release create remote-rx-card --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Remote Rx card image" --notes-file notes.md
+          fi
+          gh release upload remote-rx-card --clobber out/lynx-remote-rx.zip out/lynx-remote-rx.img.xz out/SHA256SUMS.txt
