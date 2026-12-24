@@ -1,6 +1,8 @@
 # SRT output
 
-Lynx can send what is on its screen over SRT: the picture with the overlay, chat and PPM on it, and the sound. It is the first step towards Lynx feeding Lynx-Tx directly, and it works as a monitor feed for VLC on any computer on the network.
+Lynx can send what is on its screen over SRT: the picture with the overlay, chat and PPM on it, and the sound. It is for monitoring the receiver on another machine, such as VLC on any computer on the network.
+
+**It is not for feeding a repeater or a transmitter.** It sends the whole screen all the time, whether or not a signal is being received, and it encodes the picture again. To bring in a signal from another site, use a [Remote Rx](../slave/README.md): it sends the received signal untouched to the main Lynx receiver, along with its lock, and the main receiver's HDMI output feeds the repeater.
 
 SRT replaces the old "Picture to another screen" (UDP) output, which has been removed.
 
@@ -24,7 +26,7 @@ The other settings on the card:
 Under **More SRT settings**:
 
 - **Sound delay (ms):** Leave it at 0. It is there for a far end whose own chain delays the picture or the sound (a mixer, a frame synchroniser, a slow decoder). Plus delays the sound, for a late picture; minus brings the sound earlier.
-- **Who connects:** **The far end calls Lynx (listener)**, the default and the recommended setting: Lynx waits on its port, and VLC or the transmitter connects to it. The other choice, **Lynx calls the far end (caller)**, sends to the address and port above, for a far end that listens.
+- **Who connects:** **The far end calls Lynx (listener)**, the default and the recommended setting: Lynx waits on its port, and VLC connects to it. The other choice, **Lynx calls the far end (caller)**, sends to the address and port above, for a far end that listens.
 - **Passphrase:** 10 to 79 characters, or empty for none. Shown as dots; the eye button shows it. With a passphrase the stream is encrypted (AES-128), and the far end needs the same phrase. Deleting it switches encryption off.
 - **Stream ID:** Only if the far end asks for one.
 
