@@ -19,14 +19,17 @@ A relay (lynx_fcc.py) holding each programme from its last keyframe and bursting
 
 Once the 5C and the current beta (Pi 5 zero-copy H.265, the mpv restart fix, the 90 s start-up wait) have had more testing.
 
-## 3. Lynx-Tx takes SRT streams
+## 3. The Lynx Mixer
 
-From a receiver at the repeater site, so Lynx-Tx becomes a repeater: receive, SRT, transmit, all managed from one page.
+Changed 24 December 2026. This replaces "Lynx-Tx takes SRT streams": taking SRT straight into the transmitter ran into problems, and a misbehaving stream must never be able to upset what is on air.
 
-- **Receiver side done (11 Nov 2026):** SRT output of the finished screen, on the ROCK to 2160p50 H.265 and on the Pi 5 at 1080p (see `docs/SRT_OUTPUT.md`). Listener by default. Tested from VLC: Tx on and off, two transmitters, changes of resolution, passphrase.
-- **Lynx-Tx's stream input:** Takes SRT; sound as AC-3 that follows its source (2.0 for stereo, 5.1 only for 5.1).
-- **Lynx-Tx SRT out while transmitting:** A copy of the on-air multiplex, tapped from the chain over local UDP so it can never hold up the transmission.
-- **Receiver, later:** "Received stream, untouched" over SRT (4K on a Pi, AC-3 as sent, both programmes); the overlay as data in the stream for the Tx to draw its own; two tuners as two SRT feeds for picture in picture; a lip-sync measurement (flash and bleep from the Tx, measured at the SRT output); a relay such as MediaMTX for more than one viewer.
+- **A box of its own:** A ROCK 5C (4 GB) in front of Lynx-Tx, feeding it over HDMI. Lynx-Tx keeps no SRT inputs of its own.
+- **Inputs over SRT:** Receivers at the repeater site, Remote Rx at other sites, and a Lynx Deck.
+- **Diversity combining:** Inputs carrying the same transmission are grouped by their service information, and the one receiving it well goes to air, with the local receiver taking precedence.
+- **Until then:** A Remote Rx sends to the main Lynx receiver at the repeater, whose HDMI output feeds the repeater. Companion and the GPIO output follow the Remote Rx's lock while it is selected.
+- **The receiver's own SRT output (done 11 Nov 2026)** is for monitoring its screen on another machine, not for feeding a transmitter (see `docs/SRT_OUTPUT.md`). Sending the received signal on untouched is the Remote Rx's job.
+- **Lynx-Tx SRT out while transmitting (done):** A copy of the on-air multiplex, for Lynx-Edge to pass on to viewers and the BATC.
+- **Receiver, later:** A lip-sync measurement (flash and bleep from the Tx, measured at the SRT output).
 - **OSD revamp (done 1 Dec 2026):** The Lynx Bar and corner boxes for every source (DVB-S/S2, streams, Remote Rx, DVB-T2, ATSC), each with its own timeout on the receiver page, scaled for 720p to 4K.
 
 ## 4. Lynx Rx inside Lynx-Tx
