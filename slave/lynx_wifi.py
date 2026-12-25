@@ -654,6 +654,12 @@ def main():
     if st.get("last_good") and now_ok() and st.get("tried"):
         st["tried"] = []
     save_state(st)
+    if now_ok():
+        try:                            # an extra: never in the way of the Wi-Fi
+            import os_updates
+            os_updates.check()
+        except Exception as e:
+            log(f"security updates: {type(e).__name__}: {e}")
     return 0
 
 

@@ -87,6 +87,11 @@ CONF
 rm -f /etc/lynx-slave.conf.bak-*
 rm -rf /var/lib/lynx-slave/* /var/lib/lynx-setup
 
+echo "== Debian's security updates: today's, and later ones by themselves"
+apt-get -qq -y -t "$(. /etc/os-release; echo "$VERSION_CODENAME")-security" --only-upgrade install \
+    $(dpkg-query -W -f '${db:Status-Abbrev}${binary:Package}\n' | sed -n 's/^ii *//p' | grep -v '^linux-\|^raspi-\|^firmware-') </dev/null
+python3 -B "$slave/os_updates.py" --install
+
 echo "== The set-up page"
 cat > /etc/systemd/system/lynx-setup.service <<UNIT
 [Unit]
