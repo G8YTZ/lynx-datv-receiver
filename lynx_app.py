@@ -4459,7 +4459,8 @@ REMOTE_QUALITY_PORT_OFFSET = 96
 # back to a Minitiouner rather than inventing a layout for a tuner this
 # receiver knows nothing about.
 REMOTE_TUNER_KINDS = ("minitiouner", "knucker",
-                      "picotuner", "picotuner_nodriver")
+                      "picotuner", "picotuner_nodriver",
+                      "second_nodriver", "second_needs_picotuner", "second_failed")
 
 # A USB PicoTuner driven by Ryde's longmynd is DVB-S/S2 through the same
 # Serit NIM as a Minitiouner and reports the same measurements, so it
@@ -4473,6 +4474,11 @@ REMOTE_TUNER_KINDS = ("minitiouner", "knucker",
 # it has not been built on that card (slave/install.sh --picotuner).
 REMOTE_TUNER_UNDRIVEN = {
     "picotuner_nodriver": "PicoTuner (USB) — no driver built on this card",
+    # A USB PicoTuner's second tuner, and why it is not running. The first
+    # carries on in every case.
+    "second_nodriver": "Not installed: Run ~/lynx/slave/install.sh --local --two-tuners",
+    "second_needs_picotuner": "Needs a USB PicoTuner: A MiniTiouner has one tuner to use",
+    "second_failed": "Stopped: The two-tuner driver kept failing, so tuner 1 is on its usual one",
 }
 
 # How long a resume waits for a saved Slave to report in before
@@ -4559,6 +4565,10 @@ def start_slave_srt_listeners():
     for i, cfg in enumerate(remote_sources_cfg()):
         if not cfg.get('enabled') or i in slave_srt_by_index:
             continue
+        if cfg.get('second'):
+            slave_relay.bind_slave_port(LOCAL_SECOND_VIDEO_PORT, i)
+            slave_srt_by_index.setdefault(i, None)    # bound once
+            continue
         if cfg.get('local'):
             continue   # loopback, plain UDP: nothing to listen for
         status_port = int(cfg.get('status_port', REMOTE_DEFAULT_STATUS_PORT))
@@ -4582,10 +4592,13 @@ def relay_refresh_sources():
     on its next status packet.
     """
     try:
+        # Not a USB PicoTuner's second tuner: it shares the first's address,
+        # and its pictures come in on a port of their own.
+        cfgs = remote_sources_cfg()
         slave_relay.set_sources({
             st["addr"]: i
             for i, st in enumerate(remote_states)
-            if st.get("addr")
+            if st.get("addr") and not (i < len(cfgs) and cfgs[i].get("second"))
         })
     except Exception as e:
         print(f"[relay] could not refresh sources: {type(e).__name__}: {e}")
@@ -5362,6 +5375,13 @@ remote_states: list = []
 # Not a diversity input: Rx 1/Rx 2 diversity stays the Picotuner pair.
 LOCAL_MINI_STATUS_PORT = 10897
 LOCAL_SLAVE_CONF = "/etc/lynx-slave.conf"
+# A USB PicoTuner's second tuner (25 Dec 2026, for GB3OO: 437 MHz at 333 and
+# 1000 kS/s at once). The same Longmynd drives both, so it is one more
+# entry beside the first: its own status port, this much below the
+# first's, and a loopback port of its own for the pictures, because both
+# come from 127.0.0.1. slave/longmynd_source.py has the same two numbers.
+LOCAL_SECOND_PORT_OFFSET = 10
+LOCAL_SECOND_VIDEO_PORT = 11190
 
 
 def local_slave_conf() -> dict:
@@ -5421,6 +5441,21 @@ def remote_sources_cfg() -> list:
             "settings_version": lm.get("settings_version") or 0,
             "local": True,
         })
+        # Listed once it has been set up, switched on or not, so switching
+        # it never moves anything. No key: it takes no settings of its own,
+        # the first tuner's carry them.
+        if lm.get("second") or lm.get("freq_khz2"):
+            out.append({
+                "enabled": bool(lm.get("enabled") and lm.get("second")),
+                "status_port": port - LOCAL_SECOND_PORT_OFFSET,
+                "key": "",
+                "freq_khz": lm.get("freq_khz2") or 0,
+                "sr": lm.get("sr2") or 0,
+                "name": (lm.get("name") or "USB PicoTuner") + " 2",
+                "locator": "",
+                "local": True,
+                "second": True,
+            })
     return out
 
 
@@ -5882,6 +5917,17 @@ def _remote_cfg_hosts(cfg: dict):
         return None
 
 
+def _local_second_settings(i: int, cfgs: list):
+    """What the USB PicoTuner's second tuner should be on, sent with the
+    first's settings; None for anything else, or when it is off."""
+    if not cfgs[i].get("local"):
+        return None
+    two = next((c for c in cfgs if c.get("second") and c.get("enabled")), None)
+    if not two or not two["freq_khz"] or not two["sr"]:
+        return None
+    return {"freq_khz": int(two["freq_khz"]), "sr": int(two["sr"])}
+
+
 def remote_wanted_settings(i: int):
     """The settings this Master wants Slave i to run, or None when it has
     none to give (no key, or no frequency and symbol rate yet)."""
@@ -5911,7 +5957,8 @@ def remote_wanted_settings(i: int):
                  "name": str(cfg.get("name") or ""), "locator": str(cfg.get("locator") or ""),
                  "srt_latency": _remote_cfg_latency(cfg),
                  # null when never set: the Remote Rx keeps its own list.
-                 "hosts": _remote_cfg_hosts(cfg)},
+                 "hosts": _remote_cfg_hosts(cfg),
+                 "second": _local_second_settings(i, cfgs)},
     }
 
 
@@ -6113,6 +6160,9 @@ def remote_version_state(i: int) -> dict:
 
 def remote_settings_state(i: int) -> dict:
     """For the panel: is the Slave running what this Master wants?"""
+    cfgs = remote_sources_cfg()
+    if i < len(cfgs) and cfgs[i].get("second"):
+        return remote_settings_state(i - 1)     # the first tuner carries both
     st = remote_states[i]
     want = remote_wanted_settings(i)
     if not st.get("cfg_capable"):
@@ -6676,7 +6726,7 @@ class NonaPanelUpdate(BaseModel):
     sr: int = 0
     lnb_lo_khz: int = 0
     callsign: str = ""
-    slot: str = "usb"       # slave: this machine's USB MiniTiouner, or a direct Remote Rx, "0" to "2"
+    slot: str = "usb"       # slave: this machine's USB tuner ("usb2": a PicoTuner's second), or a direct Remote Rx, "0" to "2"
     name: str = ""          # remote: as the hub lists it, rx-g8ytz
     srt: bool = False       # stream: over SRT, from a Lynx-Edge hub; otherwise RTMP, as the BATC's
     domain: str = ""
@@ -6771,11 +6821,17 @@ class RemoteSourceConfigUpdate(BaseModel):
 class LocalMinitiounerConfigUpdate(BaseModel):
     """The USB Minitiouner card: a Minitiouner on this receiver's own
     USB, run by slave/install.sh --local. No port or key here: both are
-    read from /etc/lynx-slave.conf, which the installer wrote."""
+    read from /etc/lynx-slave.conf, which the installer wrote.
+
+    The last three are a USB PicoTuner's second tuner. None, from a page
+    loaded before there was one, leaves them as they are."""
     enabled: bool = False
     freq_khz: int = 0
     sr: int = 0
     name: str = ""
+    second: Optional[bool] = None
+    freq_khz2: Optional[int] = None
+    sr2: Optional[int] = None
 
 
 class HdhomerunConfigUpdate(BaseModel):
@@ -6959,7 +7015,7 @@ def _default_tri_watch_label(src_cfg):
         return _nona_short(src_cfg.get('name'))
     elif src_cfg.get('type') == 'slave':
         i = _nona_slot(src_cfg)
-        return remote_display_name(i) if i is not None else "USB MiniTiouner" if src_cfg.get('slot') == 'usb' else "Remote Rx"
+        return remote_display_name(i) if i is not None else {'usb': "USB MiniTiouner", 'usb2': "USB tuner 2"}.get(src_cfg.get('slot'), "Remote Rx")
     return "Unknown source"
 
 def _nona_key(src_cfg):
@@ -7000,9 +7056,9 @@ def _nona_sources(panels):
             one = f"Picotuner Rx {p.rcv}"
             src.update(rcv=p.rcv, fplug=p.fplug, freq=p.freq, sr=p.sr, lnb_lo_khz=p.lnb_lo_khz, callsign=p.callsign)
         elif p.type == "slave":
-            if p.slot not in ("usb", "0", "1", "2"):
+            if p.slot not in ("usb", "usb2", "0", "1", "2"):
                 no("no such receiver")
-            one = "the USB MiniTiouner" if p.slot == "usb" else f"Remote Rx {int(p.slot) + 1}"
+            one = {"usb": "the USB MiniTiouner", "usb2": "USB tuner 2"}.get(p.slot) or f"Remote Rx {int(p.slot) + 1}"
             src.update(slot=p.slot)
         elif p.type == "stream":
             if not (p.domain.strip() and (p.srt or p.app.strip()) and p.streamname.strip()):
@@ -7033,12 +7089,15 @@ def _nona_sources(panels):
 
 def _nona_slot(src_cfg):
     """Which of remote_states a source of type "slave" is: the MiniTiouner on
-    this machine's USB ("usb"), or a Remote Rx sent straight here (0 to 2,
+    this machine's USB ("usb", and "usb2" for a USB PicoTuner's second
+    tuner), or a Remote Rx sent straight here (0 to 2,
     as on the Config page). None if it isn't set up."""
     slot = str(src_cfg.get('slot'))
     cfgs = remote_sources_cfg()
-    i = next((n for n, c in enumerate(cfgs) if c.get('local')), None) if slot == 'usb' else int(slot) if slot.isdigit() else None
-    if i is None or i >= min(len(cfgs), len(remote_states)) or (slot != 'usb' and cfgs[i].get('local')):
+    usb = slot in ('usb', 'usb2')
+    i = (next((n for n, c in enumerate(cfgs) if c.get('local') and bool(c.get('second')) == (slot == 'usb2')), None)
+         if usb else int(slot) if slot.isdigit() else None)
+    if i is None or i >= min(len(cfgs), len(remote_states)) or (not usb and cfgs[i].get('local')):
         return None
     return i
 
@@ -11166,10 +11225,10 @@ def config_page():
                     </div>
                 </div>
                 <div class="card mb-3">
-                    <div class="card-header">&#x1F50C; USB Minitiouner</div>
+                    <div class="card-header">&#x1F50C; USB Minitiouner or PicoTuner</div>
                     <div class="card-body">
                         <p class="text-muted small">
-                            A Minitiouner plugged into this receiver's own USB. It gets its own panel,
+                            A Minitiouner or USB PicoTuner plugged into this receiver. It gets its own panel,
                             separate from the Picotuner and from any Remote Rx. Not a diversity input:
                             diversity stays with the Picotuner pair. Install it once on this receiver
                             with <code>~/lynx/slave/install.sh --local</code>; there is no port or key to enter.
@@ -11192,7 +11251,28 @@ def config_page():
                                 <input type="text" maxlength="40" class="form-control form-control-sm" id="lm-name" placeholder="USB Minitiouner">
                             </div>
                         </div>
-                        <button class="btn btn-save" onclick="saveLocalMinitiouner()">Save USB Minitiouner settings</button>
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" id="lm-second" onchange="lmShowSecond()">
+                            <label class="form-check-label" for="lm-second">Use the PicoTuner's second tuner</label>
+                        </div>
+                        <div id="lm-second-box" class="mb-3" hidden>
+                            <p class="text-muted small mb-2">
+                                Both tuners receive at once, each on its own aerial socket: tuner 1 on the top one, tuner 2 on
+                                the bottom. Needs the second stream's three wires, and
+                                <code>~/lynx/slave/install.sh --local --two-tuners</code> once. New: not proven on air yet.
+                            </p>
+                            <div class="row g-2">
+                                <div class="col-6">
+                                    <label class="form-label small mb-1" for="lm-freq2">Tuner 2 frequency (kHz)</label>
+                                    <input type="number" min="0" step="1" class="form-control form-control-sm" id="lm-freq2" placeholder="437000">
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label small mb-1" for="lm-sr2">Tuner 2 symbol rate (kS/s)</label>
+                                    <input type="number" min="0" step="1" class="form-control form-control-sm" id="lm-sr2" placeholder="1000">
+                                </div>
+                            </div>
+                        </div>
+                        <button class="btn btn-save" onclick="saveLocalMinitiouner()">Save USB tuner settings</button>
                         <span id="lm-status" class="save-status ms-2"></span>
                     </div>
                 </div>
@@ -11831,6 +11911,10 @@ async function loadCurrentConfig() {
         document.getElementById('lm-freq').value = lmKhz || '';
         document.getElementById('lm-sr').value = lm.sr || '';
         document.getElementById('lm-name').value = lm.name || '';
+        document.getElementById('lm-second').checked = lm.second === true;
+        document.getElementById('lm-freq2').value = lm.freq_khz2 || '';
+        document.getElementById('lm-sr2').value = lm.sr2 || '';
+        lmShowSecond();
 
         const rs0 = (cfg.remote_sources && cfg.remote_sources[0]) || cfg.remote_source || {};
         document.getElementById('rs-enabled').checked = rs0.enabled === true;
@@ -12396,8 +12480,18 @@ function freqBoxToKhz(id) {
     return Math.round(v);
 }
 
+function lmShowSecond() {
+    document.getElementById('lm-second-box').hidden = !document.getElementById('lm-second').checked;
+}
+
 async function saveLocalMinitiouner() {
     const statusEl = document.getElementById('lm-status');
+    const second = document.getElementById('lm-second').checked;
+    if (second && !(freqBoxToKhz('lm-freq2') > 0 && parseInt(document.getElementById('lm-sr2').value, 10) > 0)) {
+        statusEl.textContent = 'Tuner 2 needs a frequency and a symbol rate.';
+        statusEl.className = 'save-status text-danger';
+        return;
+    }
     statusEl.textContent = 'Saving...';
     statusEl.className = 'save-status text-muted';
     try {
@@ -12405,13 +12499,16 @@ async function saveLocalMinitiouner() {
             enabled: document.getElementById('lm-enabled').checked,
             freq_khz: freqBoxToKhz('lm-freq'),
             sr: parseInt(document.getElementById('lm-sr').value, 10) || 0,
-            name: document.getElementById('lm-name').value.trim()
+            name: document.getElementById('lm-name').value.trim(),
+            second: second,
+            freq_khz2: freqBoxToKhz('lm-freq2'),
+            sr2: parseInt(document.getElementById('lm-sr2').value, 10) || 0
         }};
         const r = await fetch('/api/config', {
             method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
         });
         if (!r.ok) throw new Error(await r.text());
-        statusEl.textContent = 'Saved. The Minitiouner retunes within seconds.';
+        statusEl.textContent = 'Saved. The tuner retunes within seconds.';
         statusEl.className = 'save-status text-success';
     } catch (e) {
         statusEl.textContent = 'Save failed - see console.';
@@ -15808,10 +15905,10 @@ def update_config(req: ConfigUpdateRequest):
             on_disk.pop('remote_source', None)
         if req.local_minitiouner is not None:
             lm = dict(on_disk.get('local_minitiouner') or {})
-            new = req.local_minitiouner.model_dump()
+            new = req.local_minitiouner.model_dump(exclude_none=True)
             # Same versioning as a Remote Rx: the time of saving, only
             # when something the Minitiouner runs changed.
-            if any(lm.get(k) != new.get(k) for k in ("freq_khz", "sr", "name")):
+            if any(lm.get(k) != new[k] for k in ("freq_khz", "sr", "name", "second", "freq_khz2", "sr2") if k in new):
                 new["settings_version"] = int(time.time())
             lm.update(new)
             on_disk['local_minitiouner'] = lm
@@ -17158,7 +17255,10 @@ async function updateStatus() {
             // rather than drawing a Minitiouner's rows with a dash in
             // every one: that reads as a signal problem and sends
             // somebody up a ladder to check an aerial that is fine.
-            const rows = rem.tuner_note ? [
+            const rows = rem.tuner_note && rem.tuner.startsWith('second_') ? [
+                ['Tuner 2',     rem.tuner_note],
+                ['Tuner 1',     'carries on as usual'],
+            ] : rem.tuner_note ? [
                 ['Tuner',       rem.tuner_note],
                 ['Frequency',   rem.frequency ? rem.frequency + ' MHz' : '—'],
                 ['Receiving',   'nothing — no driver for this tuner here'],

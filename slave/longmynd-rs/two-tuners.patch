@@ -1,0 +1,242 @@
+diff --git a/src/app.rs b/src/app.rs
+index 20f545a..0e0ae1b 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -131,10 +131,12 @@ impl MainLoop {
+         shared.main_err.store(err, Ordering::SeqCst);
+ 
+         let last_ts = shared.status.lock().unwrap().last_ts_or_reinit_monotonic;
++        // --second: the receiver thread keeps a timer for each receiver
++        // instead (NoTsTimers), so a quiet one never disturbs a busy one.
+         // --ts-timer-after-init: no timeout while an init is running (the
+         // receiver restarts the timer when it finishes)
+         let initialising = self.ts_timer_after_init && shared.init_in_progress.load(Ordering::SeqCst);
+-        if self.ts_timeout != -1 && !initialising && clock.monotonic_ms() > last_ts.wrapping_add(self.ts_timeout as i64 as u64) {
++        if self.ts_timeout != -1 && self.second.is_none() && !initialising && clock.monotonic_ms() > last_ts.wrapping_add(self.ts_timeout as i64 as u64) {
+             // a while with no TS: re-tune, which also pulls a NIM that has
+             // wandered off in its search loops back
+             println!("Flow: No-data timeout, re-init config.");
+diff --git a/src/receiver.rs b/src/receiver.rs
+index 745f505..00d0762 100644
+--- a/src/receiver.rs
++++ b/src/receiver.rs
+@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
+ use std::sync::Arc;
+ 
+ use crate::clock::Clock;
++use crate::config::{config_reinit, Config};
+ use crate::errors::*;
+ use crate::nim::{Nim, NIM_INPUT_BOTTOM, NIM_INPUT_TOP};
+ use crate::status::*;
+@@ -203,6 +204,46 @@ fn state_step(nim: &mut Nim, s: &mut Status, err: &ErrCell, port_swap: bool, dem
+     }
+ }
+ 
++/// --second: the no-TS timer (-r), one for each receiver.
++///
++/// The C's timer re-inits the whole NIM when no TS has come for a while,
++/// which pulls back a demodulator that has wandered off in its search. With
++/// two receivers on one NIM that would break the busy one's picture every
++/// few seconds for as long as the other was quiet. So: while one is busy,
++/// the quiet one is re-tuned by itself; the full re-init is kept for when
++/// neither is receiving, when there is nothing to break.
++pub struct NoTsTimers {
++    /// when each last gave TS (0: never)
++    pub data: [u64; 2],
++    /// when each was last tuned
++    pub tuned: [u64; 2],
++}
++
++#[derive(Debug, PartialEq, Eq, Clone, Copy)]
++pub enum NoTs {
++    Wait,
++    RetuneOne(usize),
++    ReinitBoth,
++}
++
++impl NoTsTimers {
++    /// `hunting`: that demodulator has found nothing yet.
++    pub fn due(&self, now: u64, timeout_ms: i32, hunting: [bool; 2]) -> NoTs {
++        if timeout_ms < 0 {
++            return NoTs::Wait;
++        }
++        let t = timeout_ms as u64;
++        for i in 0..2 {
++            if now > self.data[i].max(self.tuned[i]) + t {
++                let o = 1 - i;
++                let other_busy = (self.data[o] != 0 && now <= self.data[o] + t) || !hunting[o];
++                return if other_busy { NoTs::RetuneOne(i) } else { NoTs::ReinitBoth };
++            }
++        }
++        NoTs::Wait
++    }
++}
++
+ /// loop_i2c()
+ pub fn loop_i2c(nim: &mut Nim, shared: &Shared, clock: &Arc<dyn Clock>) {
+     let err = ErrCell(&shared.thread_err_i2c);
+@@ -222,6 +263,9 @@ pub fn loop_i2c(nim: &mut Nim, shared: &Shared, clock: &Arc<dyn Clock>) {
+     let second = nim.ext.second.clone();
+     let (sr2, f2) = second.as_ref().map(|s| (s.sr, s.freq)).unwrap_or((0, 0));
+     let mut status2_cpy = Status::default();
++    let mut timers = NoTsTimers { data: [0; 2], tuned: [0; 2] };
++    let mut last_ts2_packet_count: u32 = 0;
++    let mut in_use: Option<Config> = None;
+ 
+     let mut last_i2c_loop = clock.monotonic_ms();
+     while err.ok() && shared.main_err() == ERROR_NONE {
+@@ -282,6 +326,9 @@ pub fn loop_i2c(nim: &mut Nim, shared: &Shared, clock: &Arc<dyn Clock>) {
+ 
+         if let Some(config_cpy) = new_config {
+             port_swap = config_cpy.port_swap;
++            if second.is_some() {
++                in_use = Some(config_cpy.clone());
++            }
+             let fi = config_cpy.freq_index as usize;
+             let si = config_cpy.sr_index as usize;
+             status_cpy.frequency_requested = config_cpy.freq_requested[fi];
+@@ -374,6 +421,7 @@ pub fn loop_i2c(nim: &mut Nim, shared: &Shared, clock: &Arc<dyn Clock>) {
+                 status2_cpy.polarisation_horizontal = status_cpy.polarisation_horizontal;
+             }
+             nim_up = err.ok();
++            timers = NoTsTimers { data: [0; 2], tuned: [clock.monotonic_ms(); 2] };
+ 
+             status_cpy.last_ts_or_reinit_monotonic = clock.monotonic_ms();
+         }
+@@ -395,6 +443,43 @@ pub fn loop_i2c(nim: &mut Nim, shared: &Shared, clock: &Arc<dyn Clock>) {
+         if count > 0 && last_ts_packet_count != count {
+             status_cpy.last_ts_or_reinit_monotonic = clock.monotonic_ms();
+             last_ts_packet_count = count;
++            timers.data[0] = clock.monotonic_ms();
++        }
++        if let (Some(s2), Some(cfg)) = (second.as_ref(), in_use.as_ref()) {
++            let count2 = shared.ts2_packet_count.load(Ordering::SeqCst);
++            if count2 > 0 && last_ts2_packet_count != count2 {
++                last_ts2_packet_count = count2;
++                timers.data[1] = clock.monotonic_ms();
++            }
++            let hunting = [status_cpy.state == STATE_DEMOD_HUNTING, status2_cpy.state == STATE_DEMOD_HUNTING];
++            match timers.due(clock.monotonic_ms(), cfg.ts_timeout as i32, hunting) {
++                NoTs::RetuneOne(i) if err.ok() => {
++                    println!("Flow: No data on receiver {}, re-tuning it alone.", i + 1);
++                    let (demod, freq, sr) = if i == 0 {
++                        (STV0910_DEMOD_TOP, cfg.freq_requested[cfg.freq_index as usize], cfg.sr_requested[cfg.sr_index as usize])
++                    } else {
++                        (STV0910_DEMOD_BOTTOM, s2.freq, s2.sr)
++                    };
++                    let e = nim.stv0910_retune_one(demod, sr, cfg.halfscan_ratio, freq);
++                    // a tuner that will not lock is tried again next time:
++                    // the busy receiver matters more than stopping for it
++                    if e != ERROR_NONE && e != ERROR_TUNER_LOCK_TIMEOUT && e != ERROR_TUNER_CAL_TIMEOUT {
++                        err.set(e);
++                    }
++                    let st = if i == 0 { &mut status_cpy } else { &mut status2_cpy };
++                    st.state = STATE_DEMOD_HUNTING;
++                    timers.tuned[i] = clock.monotonic_ms();
++                    shared.ts_reset_one[i].store(true, Ordering::SeqCst);
++                }
++                NoTs::ReinitBoth if err.ok() => {
++                    println!("Flow: No-data timeout, re-init config.");
++                    if let Some(line) = config_reinit(&mut shared.config.lock().unwrap(), true) {
++                        println!("{}", line);
++                    }
++                    timers.tuned = [clock.monotonic_ms(); 2];
++                }
++                _ => {}
++            }
+         }
+ 
+         {
+diff --git a/src/status.rs b/src/status.rs
+index 13e124e..6278212 100644
+--- a/src/status.rs
++++ b/src/status.rs
+@@ -115,6 +115,11 @@ pub struct Shared {
+     pub ts_reset: AtomicBool,
+     /// status->ts_packet_count_nolock: TS bytes since the last reset.
+     pub ts_packet_count_nolock: AtomicU32,
++    /// --second: the same for the second receiver.
++    pub ts2_packet_count: AtomicU32,
++    /// --second: one receiver was re-tuned by itself (first, second): the
++    /// TS thread flushes that one's stale TS and leaves the other's alone.
++    pub ts_reset_one: [AtomicBool; 2],
+     /// TS payload bytes received (FTDI status bytes excluded), never reset:
+     /// for --extra-status's rate. Counting changes nothing the C does.
+     pub ts_payload_bytes: AtomicU64,
+@@ -138,6 +143,8 @@ impl Shared {
+             status2: Mutex::new(Status::default()),
+             ts_reset: AtomicBool::new(false),
+             ts_packet_count_nolock: AtomicU32::new(0),
++            ts2_packet_count: AtomicU32::new(0),
++            ts_reset_one: [AtomicBool::new(false), AtomicBool::new(false)],
+             ts_payload_bytes: AtomicU64::new(0),
+             ts_dropped: AtomicU32::new(0),
+             init_in_progress: AtomicBool::new(false),
+diff --git a/src/stv0910.rs b/src/stv0910.rs
+index 208a890..dc8cfa3 100644
+--- a/src/stv0910.rs
++++ b/src/stv0910.rs
+@@ -460,6 +460,28 @@ impl Nim {
+         err
+     }
+ 
++    /// --second: re-tune one receiver while the other is busy. As
++    /// stv0910_fast_retune(), for either demodulator and its own tuner,
++    /// and without the LDPC reset: the two demodulators share that
++    /// decoder, so resetting it would break the other one's picture.
++    pub fn stv0910_retune_one(&mut self, demod: u8, sr: u32, halfscan_ratio: f32, freq: u32) -> u8 {
++        println!("Flow: Re-tune one receiver to {} KHz, {} KSymbols/s", freq as i32, sr as i32);
++        let mut err = self.stv0910_write_reg(pick(demod, RSTV0910_P2_DMDISTATE, RSTV0910_P1_DMDISTATE), 0x1c);
++        if err == ERROR_NONE {
++            err = self.stv0910_setup_carrier_loop(demod, f32_to_u32_x86(sr as f32 * halfscan_ratio));
++        }
++        if err == ERROR_NONE {
++            err = self.stv0910_setup_timing_loop(demod, sr);
++        }
++        if err == ERROR_NONE {
++            err = self.stv6120_set_freq(pick(demod, crate::stv6120::TUNER_1, crate::stv6120::TUNER_2), freq);
++        }
++        if err == ERROR_NONE {
++            err = self.stv0910_start_scan(demod);
++        }
++        err
++    }
++
+     /// Start a blind search with best guess (DMDISTATE = 0x15).
+     pub fn stv0910_start_scan(&mut self, demod: u8) -> u8 {
+         let mut err = ERROR_NONE;
+diff --git a/src/ts.rs b/src/ts.rs
+index aee03d9..330cb78 100644
+--- a/src/ts.rs
++++ b/src/ts.rs
+@@ -187,8 +187,22 @@ pub fn loop_ts_dual(shared: &Shared, usb: &mut TsUsb, out: TsOut, out2: TsOut, h
+                 }
+             }
+             shared.ts_packet_count_nolock.store(0, Ordering::SeqCst);
++            shared.ts2_packet_count.store(0, Ordering::SeqCst);
+             shared.ts_reset.store(false, Ordering::SeqCst);
+         }
++        // one receiver re-tuned by itself: forget who it was hearing. Its
++        // stale TS needs no draining: it had none, which is why.
++        for (i, st) in [&shared.status, &shared.status2].into_iter().enumerate() {
++            if shared.ts_reset_one[i].swap(false, Ordering::SeqCst) {
++                let mut st = st.lock().unwrap();
++                st.service_name.clear();
++                st.service_provider_name.clear();
++                st.ts_null_percentage = 100;
++                for es in st.ts_elementary_streams.iter_mut() {
++                    es[0] = 0;
++                }
++            }
++        }
+ 
+         for (i, ep) in [(0usize, 0x83u8), (1, 0x84)] {
+             if !err.ok() {
+@@ -206,6 +220,7 @@ pub fn loop_ts_dual(shared: &Shared, usb: &mut TsUsb, out: TsOut, out2: TsOut, h
+                     shared.ts_payload_bytes.fetch_add(payload, Ordering::SeqCst);
+                     shared.ts_dropped.store(sinks[0].dropped(), Ordering::SeqCst);
+                 } else {
++                    shared.ts2_packet_count.fetch_add(len as u32 - 2, Ordering::SeqCst);
+                     parse_chunk_into(&shared.status2, data, data.len() as u32, fixed);
+                 }
+             }

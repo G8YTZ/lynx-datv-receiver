@@ -353,6 +353,8 @@ Then in Lynx: **Config**, **USB Minitiouner**, switch it on and enter the freque
 
 **Updating:** It runs from the receiver's own `~/lynx` checkout, so the receiver's **Update Now** updates it too. Lynx reboots after an update, and the reboot restarts it. Its panel has no Update button, and an update command sent to it is refused.
 
+**Both tuners of a USB PicoTuner:** With the second stream wired, `~/lynx/slave/install.sh --local --two-tuners` builds a Longmynd that runs both at once (Debian 13; a few minutes). Then switch on the second tuner in Config, USB Minitiouner or PicoTuner. Tuner 1 is on the top aerial socket and tuner 2 on the bottom. New, and not yet proven on a real tuner: see [longmynd-rs](longmynd-rs/README.md).
+
 If you run `install.sh --local` on an existing `/etc/lynx-slave.conf`, it changes only the host, transport, status port and local flag, and keeps everything else.
 
 ## Moving it to another site

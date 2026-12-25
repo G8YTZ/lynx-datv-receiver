@@ -155,6 +155,16 @@ def local_version(slave_dir: str):
     return (commit or "-", branch or "-")
 
 
+def clean_second(v):
+    """{"freq_khz": n, "sr": n} for a second tuner, or None for no such
+    thing, which is also what anything malformed means."""
+    try:
+        freq, sr = int(v["freq_khz"]), int(v["sr"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    return {"freq_khz": freq, "sr": sr} if 144000 <= freq <= 2450000 and 33 <= sr <= 27500 else None
+
+
 def parse_settings_packet(data: bytes, key: str):
     """The settings in a reply from the repeater, or None if it is not
     one, is not signed with our key, or is malformed.
@@ -210,6 +220,8 @@ def parse_settings_packet(data: bytes, key: str):
     # older repeater, which must mean "leave the list alone": None. An
     # empty list means "only the addresses in the conf".
     st["hosts"] = destinations.clean_hosts(st.get("hosts"))
+    # A USB PicoTuner's second tuner, on the receiver itself (--local).
+    st["second"] = clean_second(st.get("second"))
     return st
 
 
@@ -309,7 +321,8 @@ class StatusSender(threading.Thread):
         # labels with gaps in them. One token, no spaces. An older Remote
         # Rx sends no TUN line at all, which the repeater has to read as
         # a Minitiouner - every one built so far is one.
-        tun_line = f"TUN {getattr(self.args, 'tuner_kind', 'minitiouner')}"
+        # Built on each heartbeat, below: a second tuner's says why when it
+        # is not running, and that can change.
         # "NET <kind> <dbm> <link>": how this Remote Rx is attached to
         # the network. Rebuilt every poll rather than once, because the
         # whole point is to watch it change - a card that drifts from
@@ -323,6 +336,7 @@ class StatusSender(threading.Thread):
             snap = self.tuner.snapshot()
             rx = build_status_line(snap, self.args.freq)
             payload = f"{site}\n{rx}" if site else rx
+            tun_line = f"TUN {getattr(self.args, 'tuner_kind', 'minitiouner')}"
             payload += ("\n" + cfg_line + "\n" + ver_line + "\n" + tun_line
                         + "\n" + net_info.heartbeat_line())
             # With a list of receivers (16 Dec 2026), the heartbeat goes
@@ -535,6 +549,7 @@ def prepare(args, sr_units: str, tuner_kind: str):
     args.version_commit, args.version_branch = local_version(args.slave_dir)
 
     args.settings_version = int(saved.get("v", 0) or 0)
+    args.second = clean_second(saved.get("second")) if args.local else None
     if saved:
         args.freq = int(saved.get("freq_khz") or args.freq)
         args.sr = int(saved.get("sr") or args.sr)

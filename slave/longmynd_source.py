@@ -118,6 +118,23 @@ STATUS_STALE_SECS = 5.0
 
 RESTART_DELAY_SECS = 5.0
 
+# A USB PicoTuner's second tuner (25 Dec 2026). The BATC's longmynd drives
+# one; longmynd-rs, a port of it to Rust, drives both (--second), with a
+# change of ours so that a quiet tuner never disturbs a busy one:
+# slave/longmynd-rs. Built by install.sh --two-tuners, and used only when
+# a second tuner is asked for. Lynx has the same two numbers.
+SECOND_DIR = "~/longmynd-rs"
+SECOND_FIFO = "longmynd_second_status"
+SECOND_PORT_OFFSET = 10
+SECOND_VIDEO_PORT = 11190
+# Tuner 1 is a repeater's input, so it must not depend on something new.
+# This many failures running, each within PAIR_FAIL_SECS of starting, and
+# tuner 1 goes back to its usual longmynd, without tuner 2.
+PAIR_FAILS = 3
+PAIR_FAIL_SECS = 60.0
+# Running, but saying nothing for this long: counted as a failure too.
+PAIR_SILENT_SECS = 20.0
+
 # How often to say it is still searching, when it has not locked.
 # Long enough not to fill the journal on a site that is quiet for
 # hours, short enough that somebody watching sees it is alive.
@@ -293,6 +310,73 @@ def build_quality_lines(snap: dict) -> str:
     return "\n".join(lines)
 
 
+class SecondTuner:
+    """A USB PicoTuner's second tuner: What it hears, its heartbeat to Lynx,
+    and whether the longmynd that drives both is being used."""
+
+    def __init__(self, args, stop):
+        import copy
+        self.freq, self.sr = args.second["freq_khz"], args.second["sr"]
+        self.dir = os.path.expanduser(os.environ.get("LONGMYND_RS_DIR", SECOND_DIR))
+        self.tuner = TunerState()
+        self.fails = 0
+        a = copy.copy(args)
+        a.freq, a.sr = self.freq, self.sr
+        a.status_port = args.status_port - SECOND_PORT_OFFSET
+        a.quality_port = a.status_port - remote_common.QUALITY_PORT_OFFSET
+        a.name = (args.name or "USB PicoTuner") + " 2"
+        a.key = ""          # the first tuner's settings carry this one's
+        a.dest = None
+        self.args = a
+        if args.tuner_kind != "picotuner":
+            a.tuner_kind = "second_needs_picotuner"
+        elif not os.path.exists(os.path.join(self.dir, "longmynd")):
+            a.tuner_kind = "second_nodriver"
+        self.can = a.tuner_kind == "picotuner"
+        if self.can:
+            for name in (FIFO_NAME, SECOND_FIFO):
+                path = os.path.join(self.dir, name)
+                if not os.path.exists(path):
+                    os.mkfifo(path)
+            threading.Thread(target=read_fifo, daemon=True,
+                             args=(os.path.join(self.dir, SECOND_FIFO), self.tuner, stop)).start()
+        else:
+            print(f"[tuner 2] not running: {a.tuner_kind}")
+        self.status = remote_common.StatusSender(a, self.tuner, build_quality_lines)
+        self.status.start()
+
+    def command(self, args, ts_host, ts_port):
+        """longmynd for both tuners. Tuner 2 takes whichever aerial socket
+        tuner 1 does not."""
+        cmd = [os.path.join(self.dir, "longmynd"), "--second", str(self.freq), str(self.sr),
+               "--second-ts-ip", "127.0.0.1", str(SECOND_VIDEO_PORT),
+               "--second-status-fifo", SECOND_FIFO,
+               "-i", ts_host, str(ts_port), "-S", str(args.tuner_timeout)]
+        if args.input == "bottom":
+            cmd.append("-w")
+        return cmd + [str(args.freq), str(args.sr)]
+
+    def usable(self):
+        return self.can and self.fails < PAIR_FAILS
+
+    def ended(self, both, ran, silent):
+        """After longmynd has stopped by itself."""
+        self.tuner.clear_signal()
+        if not both:
+            # Tuner 1's own longmynd stopping usually means the tuner was
+            # unplugged: when it comes back, both get another chance.
+            self.fails = 0
+        elif ran < PAIR_FAIL_SECS or silent:
+            self.fails += 1
+            if self.fails == PAIR_FAILS:
+                print("[tuner 2] the two-tuner longmynd keeps failing: tuner 1 "
+                      "goes back to its usual one, without tuner 2", file=sys.stderr)
+        else:
+            self.fails = 0
+        if self.can:
+            self.args.tuner_kind = "picotuner" if self.usable() else "second_failed"
+
+
 def read_fifo(path: str, tuner: TunerState, stop: threading.Event):
     """Drain Longmynd's status pipe and parse it.
 
@@ -454,6 +538,11 @@ def main():
     status.start()
 
     threading.Thread(target=read_fifo, args=(fifo, tuner, stop), daemon=True).start()
+    second = SecondTuner(args, stop) if args.second else None
+    if second and second.can:
+        # Tuner 1's status comes from whichever longmynd is running.
+        threading.Thread(target=read_fifo, daemon=True,
+                         args=(os.path.join(second.dir, FIFO_NAME), tuner, stop)).start()
 
     # If this start is a new version on probation, take it off once it
     # has survived. Harmless when there is nothing on probation, which
@@ -519,6 +608,8 @@ def main():
         stopping = True
         stop.set()
         status.running = False
+        if second:
+            second.status.running = False
         if sender:
             sender.terminate()
         if proc and proc.poll() is None:
@@ -539,7 +630,11 @@ def main():
     seen_errors = {"last": None}
     while not stopping:
         started = time.time()
-        print("[tuner] starting longmynd")
+        both = bool(second and second.usable())
+        silent = False
+        run_cmd, run_dir = (second.command(args, ts_host, ts_port), second.dir) if both else (cmd, args.longmynd_dir)
+        print("[tuner] starting longmynd" + (f", both tuners: {args.freq} kHz at {args.sr} kS/s "
+                                             f"and {second.freq} kHz at {second.sr} kS/s" if both else ""))
         # Inherited rather than discarded: under systemd these become
         # journal entries, so "rc=-11" arrives with whatever Longmynd
         # printed on the way down instead of on its own.
@@ -550,7 +645,7 @@ def main():
         # powered on?". Longmynd's own ERROR lines now reach the journal,
         # once per run of identical restarts. Its "Flow:" chatter does
         # not: that is twenty lines every few seconds for ever.
-        proc = subprocess.Popen(cmd, cwd=args.longmynd_dir,
+        proc = subprocess.Popen(run_cmd, cwd=run_dir,
                                 preexec_fn=os.setsid,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
@@ -561,6 +656,12 @@ def main():
         last_searching = 0.0
         while proc.poll() is None and not stopping:
             snap = tuner.snapshot()
+            if both and time.time() - max(started, tuner.last_line_at) > PAIR_SILENT_SECS:
+                silent = True
+                print("[tuner] the two-tuner longmynd has gone quiet: restarting it", file=sys.stderr)
+                proc.kill()
+                proc.wait()
+                break
             now = (snap["locked"], snap["callsign"])
             if now != last_reported:
                 if snap["locked"]:
@@ -593,6 +694,8 @@ def main():
         tuner.clear_signal()
         last_reported = None
         ran = time.time() - started
+        if second:
+            second.ended(both, ran, silent)
         print(f"[tuner] longmynd exited (rc={proc.returncode}) after {ran:.0f}s "
               f"- restarting in {RESTART_DELAY_SECS:.0f}s")
         time.sleep(RESTART_DELAY_SECS)

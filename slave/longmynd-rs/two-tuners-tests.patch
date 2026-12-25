@@ -1,0 +1,145 @@
+diff --git a/equiv/src/rsdrive.rs b/equiv/src/rsdrive.rs
+index 75935d0..ab38d34 100644
+--- a/equiv/src/rsdrive.rs
++++ b/equiv/src/rsdrive.rs
+@@ -205,6 +205,7 @@ fn run_receiver(args: &[Vec<u8>]) -> u8 {
+                         shared.ts_packet_count_nolock.fetch_add(add, Ordering::SeqCst);
+                         shared.ts_payload_bytes.fetch_add(add as u64, Ordering::SeqCst);
+                     }
++                    shared.ts2_packet_count.fetch_add(sim::with(|s| s.ts2_flow()), Ordering::SeqCst);
+                     if shared.main_err() == ERROR_NONE {
+                         ml.lock().unwrap().poll(&shared, &*clock);
+                     }
+diff --git a/equiv/src/scenario.rs b/equiv/src/scenario.rs
+index 5081fc8..8be02e9 100644
+--- a/equiv/src/scenario.rs
++++ b/equiv/src/scenario.rs
+@@ -49,6 +49,8 @@ pub struct Scenario {
+     pub lna: Vec<(u64, LnaPhase)>,
+     /// intervals (ms) during which TS is arriving, for the no-TS timer
+     pub ts_flow: Vec<(u64, u64)>,
++    /// the same for the second receiver (--second)
++    pub ts2_flow: Vec<(u64, u64)>,
+     /// what successive reads of the TS endpoint return (FTDI framed)
+     pub ts_chunks: Vec<Vec<u8>>,
+     /// the same for a PicoTuner's second TS endpoint (0x84, --second)
+@@ -163,6 +165,7 @@ impl Scenario {
+             demod2: vec![],
+             lna: vec![],
+             ts_flow: vec![],
++            ts2_flow: vec![],
+             ts_chunks: vec![],
+             ts2_chunks: vec![],
+             udp_ports: vec![],
+@@ -781,6 +784,33 @@ pub fn extensions() -> Vec<Scenario> {
+     s.duration_ms = 900;
+     v.push(s);
+ 
++    for (name, about, flow, flow2) in [
++        ("ext_second_only_second_busy", "--second: the first receiver quiet, the second busy for 30 s.", vec![], vec![(500, 30_000)]),
++        ("ext_second_only_first_busy", "--second: the first receiver busy for 30 s, the second quiet.", vec![(500, 30_000)], vec![]),
++        ("ext_second_both_quiet", "--second: neither receiver hears anything for 30 s.", vec![], vec![]),
++        ("ext_second_both_busy", "--second: both receivers busy for 30 s.", vec![(500, 30_000)], vec![(500, 30_000)]),
++        ("ext_second_busy_then_quiet", "--second: the second busy for 12 s, then neither.", vec![], vec![(500, 12_000)]),
++    ] {
++        let mut s = Scenario::new(
++            name,
++            about,
++            Mode::Receiver,
++            "longmynd -r 5000 -S 0.6 --second 437000 1000 --second-status-fifo {dir}/status2 -s {dir}/status 437000 333",
++        );
++        s.devices = vec![DevSpec::pico(1, 9, 0x0102)];
++        s.files = vec!["status", "status2"];
++        if !flow.is_empty() {
++            s.demod = vec![(300, locked_s2(333_301, 55))];
++        }
++        if let Some(&(_, end)) = flow2.first() {
++            s.demod2 = vec![(300, locked_s2(1_000_100, 55)), (end, DemodPhase::hunting())];
++        }
++        s.ts_flow = flow;
++        s.ts2_flow = flow2;
++        s.duration_ms = 30_000;
++        v.push(s);
++    }
++
+     let mut s = Scenario::new(
+         "ext_second_on_minitiouner",
+         "--second on a MiniTiouner, which has one TS: refused once the tuner is open.",
+diff --git a/equiv/src/sim.rs b/equiv/src/sim.rs
+index f13c8ee..284683f 100644
+--- a/equiv/src/sim.rs
++++ b/equiv/src/sim.rs
+@@ -336,6 +336,11 @@ impl Sim {
+         }
+     }
+ 
++    pub fn ts2_flow(&self) -> u32 {
++        let t = self.scenario_ms();
++        if self.scn.ts2_flow.iter().any(|&(a, b)| t >= a && t < b) { 188 * 7 } else { 0 }
++    }
++
+     // ---- libusb -----------------------------------------------------------------
+ 
+     pub fn libusb_init(&mut self) -> i32 {
+diff --git a/equiv/tests/two_tuners.rs b/equiv/tests/two_tuners.rs
+new file mode 100644
+index 0000000..652bc6d
+--- /dev/null
++++ b/equiv/tests/two_tuners.rs
+@@ -0,0 +1,56 @@
++//! Two receivers (--second): a quiet one must never disturb a busy one.
++use std::path::PathBuf;
++use std::process::Command;
++
++fn run(scn: &str) -> (String, Vec<String>) {
++    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("two").join(scn);
++    let out = Command::new(env!("CARGO_BIN_EXE_rs_reference")).arg(scn).arg(&dir).output().unwrap();
++    let t = std::fs::read_to_string(dir.join("trace.txt")).unwrap();
++    (String::from_utf8_lossy(&out.stdout).into_owned(),
++     t.lines().filter_map(|l| l.find(" i2c ").map(|n| l[n + 1..].to_string())).collect())
++}
++fn count(t: &[String], p: &str) -> usize { t.iter().filter(|l| l.starts_with(p)).count() }
++fn inits(o: &str) -> usize { o.matches("stv0910 init regs").count() }
++fn alone(o: &str, i: u8) -> usize { o.matches(&format!("No data on receiver {}, re-tuning it alone", i)).count() }
++const TOP: &str = "i2c d2 f2 16 ";      // P2_DMDISTATE
++const BOT: &str = "i2c d2 f4 16 ";      // P1_DMDISTATE
++const LDPC: &str = "i2c d2 ff 11 80";   // TSTRES0: the decoder they share
++
++#[test]
++fn first_quiet_second_busy() {
++    let (o, t) = run("ext_second_only_second_busy");
++    println!("inits {} alone1 {} alone2 {} top {} bottom {} ldpc {}", inits(&o), alone(&o, 1), alone(&o, 2), count(&t, TOP), count(&t, BOT), count(&t, LDPC));
++    assert_eq!(inits(&o), 1);
++    assert_eq!(alone(&o, 2), 0);
++    assert!((5..=6).contains(&alone(&o, 1)));
++    let started = t.iter().position(|l| l == "i2c d2 f4 16 15").unwrap();
++    assert_eq!(count(&t[started + 1..], BOT), 0, "the busy demodulator was touched");
++    assert_eq!(count(&t[started + 1..], LDPC), 0);
++    assert!(!t[started + 1..].iter().any(|l| (0x0b..=0x12).any(|r| l.starts_with(&format!("i2c c0 {:02x} ", r)))), "tuner 2 was touched");
++}
++#[test]
++fn second_quiet_first_busy() {
++    let (o, t) = run("ext_second_only_first_busy");
++    assert_eq!((inits(&o), alone(&o, 1)), (1, 0));
++    assert!((5..=6).contains(&alone(&o, 2)));
++    let started = t.iter().position(|l| l == "i2c d2 f2 16 15").unwrap();
++    assert_eq!(count(&t[started + 1..], TOP), 0);
++    assert_eq!(count(&t[started + 1..], LDPC), 0);
++}
++#[test]
++fn both_quiet_is_a_full_init_as_with_one() {
++    let (o, _) = run("ext_second_both_quiet");
++    assert!(inits(&o) >= 4, "{}", inits(&o));
++    assert_eq!((alone(&o, 1), alone(&o, 2)), (0, 0));
++}
++#[test]
++fn both_busy_is_left_alone() {
++    let (o, _) = run("ext_second_both_busy");
++    assert_eq!((inits(&o), alone(&o, 1), alone(&o, 2)), (1, 0, 0));
++}
++#[test]
++fn full_init_returns_once_both_are_quiet() {
++    let (o, _) = run("ext_second_busy_then_quiet");
++    println!("inits {} alone1 {} alone2 {}", inits(&o), alone(&o, 1), alone(&o, 2));
++    assert!(inits(&o) >= 3);
++}

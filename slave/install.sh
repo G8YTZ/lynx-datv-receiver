@@ -177,7 +177,18 @@ fi
 # Triggered by a PicoTuner actually being plugged in, or by --picotuner
 # for building a card before the tuner arrives.
 pico_wanted=false
-for a in "$@"; do [ "$a" = "--picotuner" ] && pico_wanted=true; done
+two_tuners=false
+for a in "$@"; do
+    [ "$a" = "--picotuner" ] && pico_wanted=true
+    # The usual build as well: tuner 1 goes back to it if the two-tuner
+    # one lets it down.
+    [ "$a" = "--two-tuners" ] && pico_wanted=true && two_tuners=true
+done
+if [ "$two_tuners" = true ] && [ "$local_mode" = false ]; then
+    echo "--two-tuners is for a PicoTuner on a Lynx receiver's own USB, so it" >&2
+    echo "goes with --local:  ~/lynx/slave/install.sh --local --two-tuners" >&2
+    exit 1
+fi
 if [ "$pico_wanted" = false ] \
    && [ "$(python3 "$here/detect_tuner.py" 2>/dev/null || true)" = "picotuner" ]; then
     pico_wanted=true
@@ -233,6 +244,33 @@ if [ "$pico_wanted" = true ] && [ -f "$pico_dir/minitiouner.rules" ] \
     # see the old permissions and conclude the rule did not work.
     sudo udevadm settle --timeout=10 || true
     echo "Installed the udev rule covering the PicoTuner: unplug and replug it, or reboot"
+fi
+
+# ── Both tuners of a USB PicoTuner, only if asked for ───────────────
+#
+# longmynd-rs is a port of the BATC's longmynd to Rust that can run a
+# PicoTuner's two tuners at once. One commit of it, the one tested, with
+# our change so that a quiet tuner is re-tuned by itself and never breaks
+# the other's picture (slave/longmynd-rs/README.md). Nothing uses it until
+# the second tuner is switched on in Lynx.
+rs_dir="$svc_home/longmynd-rs"
+rs_commit=24135cf
+rs_want="$rs_commit $(cksum < "$here/longmynd-rs/two-tuners.patch")"
+if [ "$two_tuners" = true ] && [ "$(cat "$rs_dir/built-from" 2>/dev/null || true)" != "$rs_want" ]; then
+    echo "Building longmynd-rs, for both tuners, in $rs_dir: a few minutes"
+    sudo apt-get install -y git gcc patch pkg-config cargo rustc libusb-1.0-0-dev
+    tmp="$(mktemp -d)"
+    git clone https://github.com/OpenHamShack/ohs-longmynd-rs.git "$tmp/rs"
+    git -C "$tmp/rs" checkout --quiet "$rs_commit"
+    patch -d "$tmp/rs" -p1 < "$here/longmynd-rs/two-tuners.patch"
+    (cd "$tmp/rs" && cargo build --release --locked -p longmynd)
+    mkdir -p "$rs_dir"
+    # Beside, then renamed: the one there may be running.
+    install -m 755 "$tmp/rs/target/release/longmynd" "$rs_dir/longmynd.new"
+    mv "$rs_dir/longmynd.new" "$rs_dir/longmynd"
+    echo "$rs_want" > "$rs_dir/built-from"
+    rm -rf "$tmp"
+    echo "Both tuners: ready. Now switch the second one on in Lynx: Config, USB Minitiouner or PicoTuner"
 fi
 
 # /usr/local/bin/lynx-slave is a thin launcher, NOT the wrapper. It
@@ -343,7 +381,7 @@ if [ "$local_mode" = true ]; then
     key="$(sed -n 's/^KEY="\(.*\)"$/\1/p' "$conf" | tail -1)"
     status_port="$(sed -n 's/^STATUS_PORT="\(.*\)"$/\1/p' "$conf" | tail -1)"
     echo
-    echo "Now in Lynx: Config, USB Minitiouner. Switch it on and enter the"
+    echo "Now in Lynx: Config, USB Minitiouner or PicoTuner. Switch it on and enter the"
     echo "frequency and symbol rate. No port or key to type in: Lynx reads"
     echo "them from $conf (status port ${status_port:-10897})."
     echo "Unplug and replug the Minitiouner once if it is not found."

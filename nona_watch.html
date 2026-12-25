@@ -155,7 +155,9 @@ function nonaKey(p) {
 function nonaLoad(cfg, sources) {
     const mini = cfg.local_minitiouner || {};
     const direct = Array.isArray(cfg.remote_sources) ? cfg.remote_sources : cfg.remote_source ? [cfg.remote_source] : [];
-    nonaHere = [['usb', mini.name && mini.name !== 'USB Minitiouner' ? 'USB MiniTiouner: ' + mini.name : 'USB MiniTiouner', !!mini.enabled]];
+    const two = mini.second || mini.freq_khz2, at = (khz, sr) => ': ' + (khz / 1000) + ' MHz, ' + sr + ' kS/s';
+    nonaHere = [['usb', two ? 'USB PicoTuner 1' + at(mini.freq_khz || 0, mini.sr || 0) : mini.name && mini.name !== 'USB Minitiouner' ? 'USB MiniTiouner: ' + mini.name : 'USB MiniTiouner', !!mini.enabled]];
+    if (two) nonaHere.push(['usb2', 'USB PicoTuner 2' + at(mini.freq_khz2 || 0, mini.sr2 || 0), !!(mini.enabled && mini.second)]);
     direct.slice(0, 3).forEach((r, i) => {
         if (r && !r._placeholder) nonaHere.push([String(i), 'Remote Rx' + (direct.length > 1 ? ' ' + (i + 1) : '') + (r.name ? ': ' + r.name : ''), !!r.enabled]);
     });

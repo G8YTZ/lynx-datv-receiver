@@ -11,7 +11,8 @@ import unittest
 
 APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lynx_app.py")
 WANT = {"local_slave_conf", "remote_sources_cfg", "remote_is_local",
-        "remote_is_hidden", "LOCAL_MINI_STATUS_PORT", "LOCAL_SLAVE_CONF"}
+        "remote_is_hidden", "LOCAL_MINI_STATUS_PORT", "LOCAL_SLAVE_CONF",
+        "LOCAL_SECOND_PORT_OFFSET", "_local_second_settings"}
 
 
 def load():
@@ -80,6 +81,26 @@ class RemoteRxUnchanged(unittest.TestCase):
         out = self.cfg({"local_minitiouner": {"enabled": True}})
         self.assertEqual("", out[1]["key"])
         self.assertEqual(10897, out[1]["status_port"])
+
+    def test_a_second_tuner_comes_after_the_first(self):
+        lm = {"enabled": True, "name": "USB", "freq_khz": 437000, "sr": 333,
+              "second": True, "freq_khz2": 437000, "sr2": 1000}
+        out = self.cfg({"local_minitiouner": lm})
+        self.assertEqual([None, None, True], [c.get("second") for c in out])
+        self.assertEqual((10887, "", "USB 2", True), tuple(out[2][k] for k in ("status_port", "key", "name", "enabled")))
+        two = self.ns["_local_second_settings"]
+        self.assertEqual({"freq_khz": 437000, "sr": 1000}, two(1, out))
+        self.assertIsNone(two(0, out))
+        # Switched off it keeps its place, and tuner 1 is told so.
+        off = self.cfg({"local_minitiouner": dict(lm, second=False)})
+        self.assertEqual((3, False), (len(off), off[2]["enabled"]))
+        self.assertIsNone(two(1, off))
+
+    def test_the_source_has_the_same_ports(self):
+        src = open(os.path.join(os.path.dirname(APP), "slave", "longmynd_source.py")).read()
+        self.assertIn("SECOND_PORT_OFFSET = %d\n" % self.ns["LOCAL_SECOND_PORT_OFFSET"], src)
+        self.assertIn("SECOND_VIDEO_PORT = 11190\n", src)
+        self.assertIn("LOCAL_SECOND_VIDEO_PORT = 11190\n", open(APP).read())
 
 
 if __name__ == "__main__":
