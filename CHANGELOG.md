@@ -6,6 +6,15 @@ All notable changes to Lynx are documented here, in reverse chronological order.
 
 **New**
 - **A Remote Rx can send to a list of receivers, in order.** Up to three from the repeater (Config, Remote Rx, Receivers, in order), plus any in the Remote Rx's own conf (`LYNX_HOSTS`), which always stay on the end so a mistaken list cannot strand it. The heartbeat goes to all of them and each receiver now answers it; the pictures go to the first one answering, move down the list after 10 s of silence and back up after 30 s of a better one answering. Settings and updates are taken only from the receiver getting the pictures. Each panel shows where the pictures are going. SRT only; every receiver in a list needs this version, and with older ones a Remote Rx behaves exactly as before.
+## 2026-12-25
+
+**New**
+- **Nona-Watch: Tri-Watch grown to nine.** Rx 1, Rx 2, a stream, and up to six members' remote receivers from the BATC hub, chosen from the hub's own list on the Config page and put in order. First come stays until it ends, as before; anybody else brings up the "waiting" message.
+- Lynx asks the hub every few seconds which receivers are live and whom they hear, and fetches a picture only from the one on screen.
+- **One station heard by several receivers is one station**: It is announced once, and if one receiver loses it, the next that hears it carries on ahead of anybody waiting.
+- A remote receiver is shown only while it is on the frequency you gave, as its owner can retune it. At a repeater, one that is hearing the repeater's own callsign is never shown, so it can't make a loop (on by itself for GB3 and GB7 callsigns).
+- While a remote receiver is on screen, Companion's source switching and the GPIO Tx pin follow it as they do a stream. QRZ, Slack and Pathfinder don't log its contacts yet.
+- Existing Tri-Watch settings carry on as they are.
 
 ## 2026-12-15
 

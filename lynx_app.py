@@ -78,6 +78,7 @@ except Exception as _e:
     print(f"[squeak] unavailable ({_e}) - install numpy to enable "
           f"audio measurement: pip install --break-system-packages numpy")
 import lynx_rtmp_probe
+import lynx_hub_list
 
 # Diagnostic: dump every thread's current stack trace to a log file on
 # demand (kill -USR1 <pid of lynx_app.py>) - added 2026-08-01 after a
@@ -405,6 +406,10 @@ tri_watch_probes = {}  # maps config's tri_watch.sources[] list index -> a
                         # separate probe object, since their status is
                         # already tracked by the existing
                         # picotuner_state/picotuner_state_b globals
+nona_hub = None         # a lynx_hub_list.HubWatch while there are remote receivers
+                        # (Nona-Watch, 25 Dec 2026: Tri-Watch's three sources
+                        # and up to six of the BATC hub's; still "tri_watch"
+                        # in the config and the API, so nothing is lost)
 tri_watch_arbitrator = None  # a TriWatchArbitrator instance once tri_watch
                               # is enabled, or None otherwise - actually
                               # instantiated further down, after its own
@@ -3053,7 +3058,7 @@ def mpv_drift_monitor():
                 # is_rf=False, exactly as the normal stream path calls
                 # it - the flag changes how mpv is set up for a remote
                 # source rather than a local Picotuner port.
-                hard_freeze_is_rf = False
+                hard_freeze_is_rf = lynx_hub_list.is_hub_url(current_stream_url)
 
             if (hard_freeze_detected_at > 0 and
                     hard_freeze_detected_at != last_handled_hard_freeze_at and
@@ -6657,11 +6662,19 @@ class TriWatchStreamSourceUpdate(BaseModel):
     label: str = ""
     waiting_message: str = ""
 
+class NonaRemoteUpdate(BaseModel):
+    name: str               # as the hub lists it: rx-g8ytz
+    freq: int = 0           # kHz; shown only while it is tuned to this, 0 = whatever it is on
+    label: str = ""
+
 class TriWatchSourcesUpdate(BaseModel):
     enabled: bool
     rx1: TriWatchRfSourceUpdate
     rx2: TriWatchRfSourceUpdate
     stream: TriWatchStreamSourceUpdate
+    remotes: Optional[List[NonaRemoteUpdate]] = None    # None: a page from before Nona-Watch, keep them
+    hub: Optional[str] = None
+    loop_guard: Optional[bool] = None
 
 class LynxBarConfigUpdate(BaseModel):
     """How long the Lynx Bar stays up after a new transmission.
@@ -6897,6 +6910,25 @@ def ryde_cmd(request: dict) -> dict:
     #     raise HTTPException(status_code=503, detail=f"Ryde unavailable: {e}")
 
 # ── API: Status ───────────────────────────────────────────────
+@app.get("/api/nona/receivers", tags=["Status"],
+         summary="The BATC hub's remote receivers",
+         description="Every receiver on the hub, as Nona-Watch sees it, for choosing from. Asks the hub if Lynx isn't watching it already.")
+def nona_receivers(hub: str = ""):
+    tw = config.get('tri_watch') or {}
+    where = lynx_hub_list.parse_hub(hub or tw.get('hub') or lynx_hub_list.DEFAULT_HUB)
+    if where is None:
+        raise HTTPException(status_code=400, detail="The hub's address is a name or number and a port, such as 192.0.2.1:9900")
+    if nona_hub is not None and nona_hub.hub == where and nona_hub.heard_at and time.monotonic() - nona_hub.heard_at < 10:
+        got = nona_hub.receivers
+    else:
+        try:
+            got = lynx_hub_list.fetch(where)
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"Couldn't ask the hub: {e}")
+        if got is None:
+            raise HTTPException(status_code=502, detail="The hub isn't answering.")
+    return {"receivers": sorted(got.values(), key=lambda r: r["name"]), "most": lynx_hub_list.MAX_REMOTES}
+
 def _default_tri_watch_label(src_cfg):
     """A sensible fallback label for a tri_watch source that wasn't
     given an explicit one in config."""
@@ -6904,12 +6936,35 @@ def _default_tri_watch_label(src_cfg):
         return f"RF Rx{src_cfg.get('rcv', 1)} ({src_cfg.get('freq', '?')} kHz)"
     elif src_cfg.get('type') == 'stream':
         return src_cfg.get('streamname', 'Stream')
+    elif src_cfg.get('type') == 'remote':
+        return _nona_short(src_cfg.get('name'))
     return "Unknown source"
+
+def _nona_short(name):
+    """rx-g8ytz-2 as people say it: G8YTZ-2."""
+    name = str(name or '')
+    return (name[3:] if name.startswith('rx-') else name).upper()
+
+def _nona_remote(src_cfg):
+    """(the receiver as the hub last described it or None, its state in lynx_hub_list.state's words)."""
+    rx = nona_hub.get(src_cfg.get('name')) if nona_hub is not None else None
+    own = (config.get('site') or {}).get('callsign', '')
+    return rx, lynx_hub_list.state(rx, src_cfg, own if lynx_hub_list.guard_loops(config.get('tri_watch'), own) else '')
+
+def _nona_station(src_cfg):
+    """Whose picture a source has, if it can tell: "" for a stream."""
+    if src_cfg.get('type') == 'rf':
+        st = picotuner_state_b if src_cfg.get('rcv', 1) == 2 else picotuner_state
+        return (st.get('callsign') or '') if st.get('locked') else ''
+    if src_cfg.get('type') == 'remote':
+        rx, now = _nona_remote(src_cfg)
+        return rx['callsign'] if now == 'live' else ''
+    return ''
 
 def get_tri_watch_status():
     """Builds the /api/status "tri_watch" section - a list of every
-    configured, enabled source (up to 3, any mix of Rx1, Rx2, and a
-    stream input), each with its own current active/locked status,
+    configured, enabled source (Rx1, Rx2, a stream input and up to six
+    remote receivers), each with its own current active/locked status,
     determined however is appropriate for that source's type. Purely a
     status snapshot - no priority/arbitration logic here (Stage 2+).
 
@@ -6959,6 +7014,10 @@ def get_tri_watch_status():
             probe = tri_watch_probes.get(idx)
             entry["active"] = probe.is_active if probe is not None else None
             entry["last_change"] = probe.last_change if probe is not None else None
+        elif src_type == 'remote':
+            rx, now = _nona_remote(src_cfg)
+            entry.update(name=src_cfg.get('name'), active=now == 'live', state=now,
+                         callsign=(rx or {}).get('callsign', ''), khz=(rx or {}).get('khz', 0))
         else:
             entry["active"] = None
         sources_out.append(entry)
@@ -7271,12 +7330,16 @@ class TriWatchArbitrator:
                 self._pending_since.pop(idx, None)
         return settled
 
-    def step(self, active_map: dict, sources_cfg: list, build_message_fn):
+    def step(self, active_map: dict, sources_cfg: list, build_message_fn, order=None, quiet=()):
         """active_map: {source_idx: bool} - current active/locked state
         for every enabled source, RAW (not debounced at all).
         sources_cfg: the tri_watch.sources config list.
         build_message_fn(idx, src_cfg) -> str, called only when a
         genuinely new notification is actually needed.
+        order, quiet: from lynx_hub_list.plan() - the order to try
+        sources in when nothing is on screen (the list's own when not
+        given), and sources whose station is on screen already or has
+        been announced, which are therefore not waiting for anything.
 
         Two SEPARATE debounces, for two genuinely different concerns:
         - _confirm_for_switching() (short, ~lock_confirm_seconds):
@@ -7327,7 +7390,7 @@ class TriWatchArbitrator:
             # different, genuinely active source that might actually
             # work.
             last_exception = None
-            for idx in range(len(sources_cfg)):
+            for idx in (order if order is not None else range(len(sources_cfg))):
                 if not switch_map.get(idx, False):
                     continue
                 try:
@@ -7358,7 +7421,7 @@ class TriWatchArbitrator:
         # burst "locks" from popping up a notification for something
         # that was never a real, sustained transmission.
         for idx in range(len(sources_cfg)):
-            if idx == self.displayed_idx:
+            if idx == self.displayed_idx or idx in quiet:
                 continue
             if settled_map.get(idx, False) and idx not in self._notified_while_active:
                 message = build_message_fn(idx, sources_cfg[idx])
@@ -7424,6 +7487,10 @@ def _build_tri_watch_message(idx, src_cfg):
     elif src_cfg.get('type') == 'stream':
         site_callsign = config.get('site', {}).get('callsign') or 'this input'
         return src_cfg.get('waiting_message') or f"Someone is waiting to access {site_callsign} via the web stream"
+    elif src_cfg.get('type') == 'remote':
+        rx, _ = _nona_remote(src_cfg)
+        who = (rx or {}).get('callsign') or 'A station'
+        return f"{who} is waiting, received by {src_cfg.get('label') or _nona_short(src_cfg.get('name'))}"
     return "Another source wants attention"
 
 
@@ -7633,6 +7700,17 @@ def _tri_watch_display_source(idx, src_cfg):
         url = f"rtmp://{src_cfg['domain']}/{src_cfg['app']}/{src_cfg['streamname']}"
         start_stream(StreamRequest(url=url, name=src_cfg.get('label', '')))
         print(f"[tri_watch] now displaying source {idx}: stream")
+    elif src_type == 'remote':
+        # A remote receiver on the hub: its transport stream, untouched, over
+        # SRT. Played as a stream is, so the local tuners carry on watching.
+        _tri_watch_sync_drainers(None)
+        tri_watch_target_rcv = None
+        rx, _ = _nona_remote(src_cfg)
+        where = src_cfg.get('label') or _nona_short(src_cfg.get('name'))
+        who = (rx or {}).get('callsign')
+        start_stream(StreamRequest(url=lynx_hub_list.stream_url(nona_hub.hub, src_cfg['name']),
+                                   name=f"{who} via {where}" if who else where))
+        print(f"[tri_watch] now displaying source {idx}: remote receiver {src_cfg['name']}")
 
 def _tri_watch_go_idle():
     global tri_watch_target_rcv
@@ -8496,7 +8574,7 @@ def _stream_is_being_shown():
                 src = tri_watch_sources_cfg[idx]
             except (IndexError, TypeError):
                 return False
-            return src.get('type') == 'stream'
+            return src.get('type') in ('stream', 'remote')
         return current_mode == 'stream'
     except Exception as e:
         print(f"[notifications] stream-active check failed: {e}")
@@ -8885,6 +8963,7 @@ def tri_watch_arbitrator_loop():
     change. Every 2s: frequent enough that switching feels reasonably
     prompt, infrequent enough not to spam restart_mpv()/picotuner_cmd()
     if something is flapping right at the edge of lock."""
+    last_station, last_seen = "", 0.0
     while True:
         time.sleep(2)
         if not tri_watch_enabled:
@@ -8906,8 +8985,18 @@ def tri_watch_arbitrator_loop():
             elif src.get('type') == 'stream':
                 probe = tri_watch_probes.get(idx)
                 active_map[idx] = probe.is_active if probe is not None else False
+            elif src.get('type') == 'remote':
+                active_map[idx] = _nona_remote(src)[1] == 'live'
         try:
-            tri_watch_arbitrator.step(active_map, sources_cfg, _build_tri_watch_message)
+            # One station heard by several receivers is one station.
+            stations = {i: _nona_station(sources_cfg[i]) for i in active_map}
+            shown = tri_watch_arbitrator.displayed_idx
+            if shown is not None and stations.get(shown):
+                last_station, last_seen = stations[shown], time.monotonic()
+            elif time.monotonic() - last_seen > 30:
+                last_station = ""       # that over has ended
+            order, quiet = lynx_hub_list.plan(active_map, stations, shown, last_station)
+            tri_watch_arbitrator.step(active_map, sources_cfg, _build_tri_watch_message, order, quiet)
         except Exception as e:
             print(f"[tri_watch] arbitrator step failed: {e}")
 
@@ -9857,7 +9946,7 @@ def _testcard_kind(raw: bytes):
 @app.get("/api/testcard", tags=["Configuration"],
          summary="Whether a switch placeholder card is in place",
          description="Reports which card the overlay would draw during a "
-                     "Tri-Watch source change when Pathfinder has nothing "
+                     "Nona-Watch source change when Pathfinder has nothing "
                      "to show - an uploaded one, the card shipped with "
                      "Lynx, or none at all.")
 def get_testcard():
@@ -9873,7 +9962,7 @@ def get_testcard():
 
 @app.post("/api/testcard", tags=["Configuration"],
           summary="Upload a switch placeholder card",
-          description="Replaces the card shown during a Tri-Watch source "
+          description="Replaces the card shown during a Nona-Watch source "
                       "change when Pathfinder has nothing to show. PNG, "
                       "JPEG, GIF or WebP; 1920x1080 suits the video frame "
                       "exactly, though anything is scaled to fill. Takes "
@@ -10266,7 +10355,7 @@ def diagnostics_page():
     <div class="card mb-3">
         <div class="card-header">Test QRZ Name Lookup</div>
         <div class="card-body">
-            <p class="text-muted small">Directly tests the callsign-name lookup used for tri_watch's
+            <p class="text-muted small">Directly tests the callsign-name lookup used for Nona-Watch's
                 waiting-station notification, independent of an actual notification firing. Shows
                 exactly which pre-condition (if any) isn't met, or the real lookup result. Uses
                 whatever lookup_username/lookup_password are currently configured on the Config
@@ -10973,7 +11062,7 @@ def config_page():
                             <span id="pf-placeholder-status" class="save-status ms-2"></span>
                         </div>
                         <p class="text-muted small mb-2">
-                            Shown full-screen during a Tri-Watch source change when there is
+                            Shown full-screen during a Nona-Watch source change when there is
                             no Pathfinder map to show &mdash; a stream, or a station with no
                             QRZ locator. Your own test card, club logo or holding slide.
                             PNG, JPEG, GIF or WebP; 1920&times;1080 fits the picture exactly,
@@ -11034,7 +11123,7 @@ def config_page():
                         <hr class="my-3">
                         <p class="text-muted small mb-2">
                             <strong>Callsign lookup</strong> (used to add a station's first name to
-                            tri_watch's "someone else wants in" notification) uses QRZ's separate XML
+                            Nona-Watch's "someone else wants in" notification) uses QRZ's separate XML
                             Data API - a genuinely different login to the Logbook API key above, since
                             it authenticates with your normal QRZ username/password rather than an API
                             key. Requires an XML-subscriber-level QRZ account.
@@ -11060,7 +11149,7 @@ def config_page():
                         <div class="form-check form-switch">
                             <input class="form-check-input" type="checkbox" id="qrz-lookup-notif-input">
                             <label class="form-check-label" for="qrz-lookup-notif">
-                                Add looked-up name to tri_watch's waiting-station notification
+                                Add looked-up name to Nona-Watch's waiting-station notification
                             </label>
                         </div>
                         <div class="mt-3 d-flex align-items-center gap-2">
@@ -11439,19 +11528,19 @@ def config_page():
     <div class="row g-3 mt-1">
         <div class="col-12">
             <div class="card mb-3">
-                <div class="card-header">&#x1F500; Tri-Watch Sources</div>
+                <div class="card-header">&#x1F500; Nona-Watch Sources</div>
                 <div class="card-body">
                     <div class="form-check form-switch mb-2">
                         <input class="form-check-input" type="checkbox" id="tw-enabled-input">
-                        <label class="form-check-label" for="tw-enabled">Tri-Watch enabled</label>
+                        <label class="form-check-label" for="tw-enabled-input">Nona-Watch enabled</label>
                     </div>
                     <p class="text-muted small">
-                        Up to three sources - any mix of Rx1, Rx2, and a stream. Uncheck
-                        "Include" on a source to leave it out entirely, same as not listing
-                        it in config.yaml at all. Frequency is in kHz, matching the RF
-                        Tuning card elsewhere on this page. Changes here need a Lynx
-                        restart to take effect - tri_watch's sources are set up once at
-                        startup, unlike most other settings on this page.
+                        Watches up to nine sources at once: Rx 1, Rx 2, a stream, and six
+                        remote receivers. The first to come up is shown and stays until it
+                        ends; anybody else brings up a "waiting" message. If several are up
+                        when it ends, the order here decides. One station heard by several
+                        receivers counts once, and if one loses it, the next carries on.
+                        Frequencies are in kHz. Restart Lynx after saving.
                     </p>
                     <div class="row g-3">
                         <div class="col-md-4">
@@ -11567,8 +11656,26 @@ def config_page():
                                    placeholder="Leave blank for the default wording">
                         </div>
                     </div>
+                    <hr>
+                    <h6 class="mb-1">Remote receivers</h6>
+                    <p class="text-muted small mb-2">
+                        Members' receivers on the BATC hub. Lynx shows one only while it is on
+                        the frequency given here, as its owner can retune it; 0 is any.
+                    </p>
+                    <div class="form-check form-switch mb-2">
+                        <input class="form-check-input" type="checkbox" id="nona-loop-input">
+                        <label class="form-check-label" for="nona-loop-input">This Lynx feeds a repeater: never show a receiver that is hearing our own callsign, as that would make a loop</label>
+                    </div>
+                    <div id="nona-chosen"></div>
+                    <div class="d-flex align-items-center gap-2 mt-2">
+                        <button type="button" class="btn btn-sm btn-outline-light" onclick="findNona()">Find receivers</button>
+                        <span class="small text-muted" id="nona-status" role="status"></span>
+                    </div>
+                    <div id="nona-found" class="mt-2"></div>
+                    <label for="nona-hub-input" class="small mt-2">Hub address (blank: the BATC hub)</label>
+                    <input type="text" class="form-control mb-2" id="nona-hub-input" style="max-width:20rem" placeholder="blank: the BATC hub" autocomplete="off">
                     <div class="mt-3 d-flex align-items-center gap-2">
-                        <button class="btn btn-save" onclick="saveTriWatch()">Save Tri-Watch sources</button>
+                        <button class="btn btn-save" onclick="saveTriWatch()">Save Nona-Watch sources</button>
                         <span class="save-status" id="tw-save-status"></span>
                     </div>
                 </div>
@@ -11990,6 +12097,12 @@ async function loadCurrentConfig() {
         document.getElementById('tw-stream-port-input').value = twStream?.port ?? 1935;
         document.getElementById('tw-stream-label-input').value = twStream?.label || '';
         document.getElementById('tw-stream-waiting-message-input').value = twStream?.waiting_message || '';
+
+        nonaChosen = twSources.filter(s => s.type === 'remote' && s.enabled !== false)
+            .map(s => ({name: s.name, freq: s.freq || 0, label: s.label || ''}));
+        document.getElementById('nona-hub-input').value = tw.hub || '';
+        document.getElementById('nona-loop-input').checked = tw.loop_guard ?? /^GB[37]/i.test(cfg.site?.callsign || '');
+        drawNona();
     } catch (e) {
         console.error('Failed to load config', e);
     }
@@ -13036,6 +13149,72 @@ async function saveGpioTx() {
     }
 }
 
+// Nona-Watch's remote receivers, in the order they are tried. What the hub
+// says goes in as text, never as HTML.
+let nonaChosen = [];
+const NONA_MOST = 6;
+function nonaEl(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+}
+function nonaCall(name) { return (name.startsWith('rx-') ? name.slice(3) : name).toUpperCase(); }
+function nonaButton(text, label, click, off) {
+    const b = nonaEl('button', 'btn btn-sm btn-outline-light', text);
+    b.type = 'button'; b.disabled = !!off; b.onclick = click;
+    b.setAttribute('aria-label', label); b.title = label;
+    return b;
+}
+function drawNona() {
+    const box = document.getElementById('nona-chosen');
+    box.replaceChildren(...nonaChosen.map((r, i) => {
+        const row = nonaEl('div', 'd-flex align-items-center flex-wrap gap-2 mb-2'), who = nonaCall(r.name);
+        const name = nonaEl('strong', '', (i + 1) + '. ' + who); name.style.minWidth = '8rem';
+        const field = (kind, value, words, width, set) => {
+            const e = nonaEl('input', 'form-control'); e.type = kind; e.value = value; e.placeholder = words;
+            e.style.width = width; e.setAttribute('aria-label', who + ': ' + words); e.oninput = () => set(e.value);
+            return e;
+        };
+        const move = by => { const [x] = nonaChosen.splice(i, 1); nonaChosen.splice(i + by, 0, x); drawNona(); };
+        row.append(name,
+            field('number', r.freq || 0, 'Frequency, kHz (0: any)', '9rem', v => { r.freq = parseInt(v) || 0; }),
+            field('text', r.label || '', 'Label (optional)', '11rem', v => { r.label = v; }),
+            nonaButton('\u2191', 'Move ' + who + ' up', () => move(-1), i === 0),
+            nonaButton('\u2193', 'Move ' + who + ' down', () => move(1), i === nonaChosen.length - 1),
+            nonaButton('Remove', 'Remove ' + who, () => { nonaChosen.splice(i, 1); drawNona(); }));
+        return row;
+    }));
+    if (!nonaChosen.length) box.append(nonaEl('div', 'small text-muted', 'None yet: press Find receivers.'));
+    drawNonaFound();
+}
+let nonaFound = [];
+function drawNonaFound() {
+    const have = nonaChosen.map(r => r.name);
+    document.getElementById('nona-found').replaceChildren(...nonaFound.filter(r => !have.includes(r.name)).map(r => {
+        const row = nonaEl('div', 'd-flex align-items-center flex-wrap gap-2 mb-1');
+        const name = nonaEl('strong', '', nonaCall(r.name)); name.style.minWidth = '8rem';
+        row.append(nonaButton('Add', 'Add ' + nonaCall(r.name), () => {
+            nonaChosen.push({name: r.name, freq: r.khz ? Math.round(r.khz / 100) * 100 : 0, label: ''}); drawNona();
+        }, have.length >= NONA_MOST), name, nonaEl('span', 'small text-muted',
+            [r.town, r.locator, r.khz ? (r.khz / 1000).toFixed(3) + ' MHz' : '', r.live ? 'receiving ' + (r.callsign || 'a signal') : 'no signal'].filter(Boolean).join(', ')));
+        return row;
+    }));
+}
+async function findNona() {
+    const st = document.getElementById('nona-status');
+    st.textContent = 'Asking the hub...';
+    try {
+        const r = await fetch('/api/nona/receivers?hub=' + encodeURIComponent(document.getElementById('nona-hub-input').value.trim()));
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || 'the hub did not answer');
+        nonaFound = d.receivers;
+        const left = nonaFound.filter(x => !nonaChosen.some(c => c.name === x.name)).length;
+        st.textContent = left ? '' : nonaFound.length ? 'You have them all.' : 'The hub has no receivers.';
+        drawNonaFound();
+    } catch (e) { st.textContent = e.message; }
+}
+
 async function saveTriWatch() {
     const statusEl = document.getElementById('tw-save-status');
     statusEl.textContent = 'Saving...';
@@ -13073,6 +13252,9 @@ async function saveTriWatch() {
                     label: document.getElementById('tw-stream-label-input').value,
                     waiting_message: document.getElementById('tw-stream-waiting-message-input').value,
                 },
+                remotes: nonaChosen.map(r => ({name: r.name, freq: r.freq || 0, label: r.label || ''})),
+                hub: document.getElementById('nona-hub-input').value.trim(),
+                loop_guard: document.getElementById('nona-loop-input').checked,
             }
         };
         const r = await fetch('/api/config', {
@@ -14558,6 +14740,11 @@ def start_stream(req: StreamRequest):
     # NOTE: on success, the lock is deliberately still held here - it's
     # released later by _start_stream_impl's own async mpv-restart thread.
 
+def _is_transport_stream(url):
+    """A remote receiver's own signal, by either road: a Slave's through the
+    relay, or one on the hub. Not a web stream, whatever plays it."""
+    return url == f"udp://@:{REMOTE_VIDEO_OUT_PORT}" or lynx_hub_list.is_hub_url(url)
+
 def _start_stream_impl(req: StreamRequest):
     global current_mode, current_preset, current_stream_name, current_stream_url, _tune_lock_handed_off
     global diversity_enabled
@@ -14647,8 +14834,8 @@ def _start_stream_impl(req: StreamRequest):
             # Derived from the URL rather than passed in: the relay's
             # output port is the only source a Slave is ever played
             # from, so there is nothing to set and nothing to clear.
-            _is_slave = req.url == f"udp://@:{REMOTE_VIDEO_OUT_PORT}"
-            restart_mpv(req.url, is_rf=_is_slave)
+            _is_ts = _is_transport_stream(req.url)
+            restart_mpv(req.url, is_rf=_is_ts)
             # Confirms real rendering rather than guessing with a fixed
             # delay - a weak/low-bandwidth stream source can genuinely
             # take longer to start producing a real picture than RF
@@ -14807,7 +14994,7 @@ DIVERSITY_WATCH_NOTE = ("In diversity mode - leave diversity first (tune a "
                       "tuner keeps doing exactly what it was doing, and mpv "
                       "is pointed at it once its lock is confirmed.\n\n"
                       "Refused in diversity (leave it first by tuning a "
-                      "single receiver), under Tri-Watch, which chooses "
+                      "single receiver), under Nona-Watch, which chooses "
                       "what is on screen itself, and outside RF mode, where "
                       "returning to a tuner means tuning it.")
 def watch_local_receiver(rid: int):
@@ -14818,7 +15005,7 @@ def watch_local_receiver(rid: int):
                                    "uses /api/remote/{index}/select")
     if tri_watch_enabled:
         raise HTTPException(status_code=409,
-                            detail="Tri-Watch is choosing what is on screen")
+                            detail="Nona-Watch is choosing what is on screen")
     if current_mode != "rf":
         raise HTTPException(status_code=409,
                             detail="Not in RF mode - tune or choose a preset "
@@ -15784,6 +15971,25 @@ def update_config(req: ConfigUpdateRequest):
                     "streamname": s.streamname, "port": s.port, "label": s.label,
                     "waiting_message": s.waiting_message, "enabled": True,
                 })
+            if req.tri_watch.remotes is None:       # a page loaded before the update: it can't have meant to drop them
+                new_sources += [x for x in (on_disk.get('tri_watch') or {}).get('sources') or [] if x.get('type') == 'remote']
+            else:
+                names = set()
+                for r in req.tri_watch.remotes:
+                    if not re.match(r"^[a-z0-9_-]{1,40}$", r.name) or r.name in names:
+                        raise HTTPException(status_code=400, detail=f"Remote receiver {r.name!r}: not a receiver's name, or listed twice")
+                    if r.freq and not 50000 <= r.freq <= 2500000:
+                        raise HTTPException(status_code=400, detail=f"{r.name}: the frequency is in kHz, 50000 to 2500000, or 0 for any")
+                    names.add(r.name)
+                    new_sources.append({"type": "remote", "name": r.name, "freq": r.freq, "label": r.label.strip()[:40], "enabled": True})
+                if len(names) > lynx_hub_list.MAX_REMOTES:
+                    raise HTTPException(status_code=400, detail=f"{lynx_hub_list.MAX_REMOTES} remote receivers at most")
+            if req.tri_watch.hub is not None:
+                if req.tri_watch.hub.strip() and not lynx_hub_list.parse_hub(req.tri_watch.hub):
+                    raise HTTPException(status_code=400, detail="The hub's address is a name or number and a port, such as 192.0.2.1:9900")
+                on_disk.setdefault('tri_watch', {})['hub'] = req.tri_watch.hub.strip()
+            if req.tri_watch.loop_guard is not None:
+                on_disk.setdefault('tri_watch', {})['loop_guard'] = req.tri_watch.loop_guard
             on_disk.setdefault('tri_watch', {})['enabled'] = req.tri_watch.enabled
             on_disk.setdefault('tri_watch', {})['sources'] = new_sources
 
@@ -16804,9 +17010,12 @@ async function updateStatus() {
         if (tw.enabled && (tw.sources || []).length > 0) {
             const parts = tw.sources.map(src => {
                 const icon = src.active ? '🟢' : (src.active === false ? '⚪' : '❓');
-                return `${icon} ${src.label}`;
+                // A remote receiver says whom it hears, or why it is passed over.
+                const why = src.type !== 'remote' ? '' : src.active ? src.callsign
+                    : {elsewhere: 'on ' + (src.khz / 1000).toFixed(3) + ' MHz', ourselves: 'hearing us', unknown: 'not on the hub'}[src.state] || '';
+                return `${icon} ${src.label}${why ? ' (' + why + ')' : ''}`;
             });
-            twLine.textContent = `Tri-watch: ${parts.join('  |  ')}`;
+            twLine.textContent = `Nona-Watch: ${parts.join('  |  ')}`;
             twLine.style.display = 'block';
         } else {
             twLine.style.display = 'none';
@@ -18781,6 +18990,15 @@ if __name__ == "__main__":
                     print(f"[tri_watch] source {_tw_idx}: stream probe started for {_tw_src['domain']}/{_tw_src['app']}/{_tw_src['streamname']}")
                 else:
                     print(f"[tri_watch] source {_tw_idx}: type stream missing domain/app/streamname - skipping")
+            elif _tw_type == 'remote':
+                if nona_hub is None:
+                    _hub = lynx_hub_list.parse_hub(_tw_cfg.get('hub') or lynx_hub_list.DEFAULT_HUB)
+                    if _hub is None:
+                        print(f"[tri_watch] source {_tw_idx}: the hub's address makes no sense - skipping")
+                        continue
+                    nona_hub = lynx_hub_list.HubWatch(_hub)
+                    nona_hub.start()
+                print(f"[tri_watch] source {_tw_idx}: remote receiver {_tw_src.get('name')} on the hub")
             else:
                 print(f"[tri_watch] source {_tw_idx}: unknown type {_tw_type!r} - skipping")
     # Started unconditionally, matching every other monitor thread here -

@@ -1208,7 +1208,7 @@ lynxRxTriWatch OBJECT-TYPE
     MAX-ACCESS  read-only
     STATUS      current
     DESCRIPTION
-        "Tri-Watch (up to three sources watched at once) is on."
+        "Nona-Watch (up to nine sources watched at once; was Tri-Watch) is on."
     ::= { lynxRx 17 }
 
 lynxRxPlayerRestarts OBJECT-TYPE
