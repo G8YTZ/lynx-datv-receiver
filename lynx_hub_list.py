@@ -26,7 +26,6 @@ from urllib.parse import unquote
 # The BATC hub, by number: its name also leads to an IPv6 address that does
 # not answer (24 Dec 2026).
 DEFAULT_HUB = "172.239.118.160:9900"
-MAX_REMOTES = 6             # with Rx 1, Rx 2 and the stream: nine
 POLL_S = 4.0
 STALE_S = 20.0              # no list for this long: nothing on it counts as live
 READ_S = 3.0
@@ -35,9 +34,11 @@ SAME_KHZ = 300              # a carrier may be this far off and still be on the 
 _HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 _NAME = re.compile(r"^[a-z0-9_-]{1,40}$")
 _LOCATOR = re.compile(r"^[A-R]{2}[0-9]{2}[A-X]{2}$")
+KINDS = {"knucker": "DVB-T/T2", "minitiouner": "DVB-S/S2", "picotuner": "DVB-S/S2"}
 _NOT_A_CALL = ("", "locked", "search", "lost", "header", "no")
 
 SRTO_RCVTIMEO, SRTO_CONNTIMEO, SRTO_STREAMID = 14, 36, 46
+SRTS_CONNECTED = 5
 
 
 def parse_hub(text):
@@ -87,6 +88,7 @@ def parse(messages):
         town = "".join(c if c.isprintable() else " " for c in unquote(str(d.get("town") or "")))
         found[name] = {"name": name, "town": " ".join(town.split())[:40],
                        "locator": loc if _LOCATOR.match(loc) else "", "live": d.get("live") is True,
+                       "kind": KINDS.get(str(d.get("tuner") or "").lower(), ""),   # "" from a hub before 0.40
                        "khz": khz, "callsign": now[1][:20] if now[1].lower() not in _NOT_A_CALL else ""}
     if want is None or len(found) < want:
         return None
@@ -118,23 +120,34 @@ class _SockAddrIn(ctypes.Structure):
                 ("addr", ctypes.c_uint32), ("zero", ctypes.c_ubyte * 8)]
 
 
-def messages(hub, seconds, enough):
-    """What the hub sends to "list:receivers", as a list of bytes. Blocks."""
+def _call_hub(hub, sid, seconds):
+    """(library, socket) calling hub with this stream ID; socket None if it
+    didn't answer. Its reads give up after `seconds`."""
     lib = _libsrt()
     if lib is None:
         raise RuntimeError("no SRT library on this machine")
     addr = socket.getaddrinfo(hub[0], hub[1], socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
     sa = _SockAddrIn(socket.AF_INET, socket.htons(hub[1]), struct.unpack("=I", socket.inet_aton(addr))[0])
-    s, out, sid = lib.srt_create_socket(), [], b"list:receivers"
+    s = lib.srt_create_socket()
     if s < 0:
+        return lib, None
+    ms = ctypes.c_int(int(seconds * 1000))
+    lib.srt_setsockflag(s, SRTO_STREAMID, ctypes.c_char_p(sid), len(sid))
+    for o in (SRTO_CONNTIMEO, SRTO_RCVTIMEO):
+        lib.srt_setsockflag(s, o, ctypes.byref(ms), ctypes.sizeof(ms))
+    if lib.srt_connect(s, ctypes.byref(sa), ctypes.sizeof(sa)) < 0:
+        lib.srt_close(s)
+        return lib, None
+    return lib, s
+
+
+def messages(hub, seconds, enough):
+    """What the hub sends to "list:receivers", as a list of bytes. Blocks."""
+    lib, s = _call_hub(hub, b"list:receivers", seconds)
+    out = []
+    if s is None:
         return out
     try:
-        ms = ctypes.c_int(int(seconds * 1000))
-        lib.srt_setsockflag(s, SRTO_STREAMID, ctypes.c_char_p(sid), len(sid))
-        for o in (SRTO_CONNTIMEO, SRTO_RCVTIMEO):
-            lib.srt_setsockflag(s, o, ctypes.byref(ms), ctypes.sizeof(ms))
-        if lib.srt_connect(s, ctypes.byref(sa), ctypes.sizeof(sa)) < 0:
-            return out
         buf, end = ctypes.create_string_buffer(1500), time.monotonic() + seconds
         while time.monotonic() < end:
             n = lib.srt_recvmsg(s, buf, 1500)
@@ -146,6 +159,61 @@ def messages(hub, seconds, enough):
         return out
     finally:
         lib.srt_close(s)
+
+
+def sends_pictures(hub, name, seconds):
+    """Whether stream `name` is live there: True at its first packet, False
+    after `seconds` without one. None if the hub can't be reached or won't
+    give it. Closes at once, so a live stream costs a moment, not the lot."""
+    lib, s = _call_hub(hub, b"read:" + name.encode(), 3)
+    if s is None:
+        return None
+    try:
+        buf, end = ctypes.create_string_buffer(1500), time.monotonic() + seconds
+        while time.monotonic() < end:
+            if lib.srt_recvmsg(s, buf, 1500) > 0:
+                return True
+            if lib.srt_getsockstate(s) != SRTS_CONNECTED:
+                return None
+        return False
+    finally:
+        lib.srt_close(s)
+
+
+class StreamWatch(threading.Thread):
+    """Whether an SRT stream is live: for a stream what RTMPStreamProbe is for
+    a BATC one. While there is nothing it waits on the line, so a start is
+    seen at once. While it is live it only looks in: every few seconds on
+    screen, less often off it, as a site may be on a monthly allowance."""
+
+    def __init__(self, hub, name, on_screen=lambda: False, look=sends_pictures):
+        super().__init__(daemon=True, name=f"nona-srt-{name}")
+        self.hub, self.stream, self.on_screen, self.look = hub, name, on_screen, look
+        self.is_active, self.reachable, self.last_change, self.misses = False, None, None, 0
+
+    def once(self):
+        """One look; returns how long to leave it before the next."""
+        try:
+            got = self.look(self.hub, self.stream, 3 if self.is_active else 60)
+        except Exception as e:
+            got = None
+            if self.reachable is not False:
+                print(f"[nona] {self.stream}: {str(e) or type(e).__name__}")
+        self.reachable = got is not None
+        self.misses = 0 if got else self.misses + 1
+        # A single empty look while live may only be a lost packet or a busy hub.
+        now = bool(got) or (self.is_active and self.misses < 2)
+        if now != self.is_active:
+            self.is_active, self.last_change = now, time.time()
+        if got is None:
+            return 5
+        if not got:
+            return 0
+        return 5 if self.on_screen() else 15
+
+    def run(self):
+        while True:
+            time.sleep(self.once())
 
 
 def fetch(hub, messages_fn=messages):

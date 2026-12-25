@@ -5,12 +5,12 @@ All notable changes to Lynx are documented here, in reverse chronological order.
 ## 2026-12-25
 
 **New**
-- **Nona-Watch: Tri-Watch grown to nine.** Rx 1, Rx 2, a stream, and up to six members' remote receivers from the BATC hub, chosen from the hub's own list on the Config page and put in order. First come stays until it ends, as before; anybody else brings up the "waiting" message.
-- Lynx asks the hub every few seconds which receivers are live and whom they hear, and fetches a picture only from the one on screen.
+- **Nona-Watch: Tri-Watch grown to nine panels, with any receiver in any of them.** Choose for each: PicoTuner Rx 1 or Rx 2, the USB MiniTiouner, a Remote Rx sent straight to this Lynx, a BATC stream, an SRT stream, or a member's remote receiver on the BATC hub, listed with its town and type (DVB-S/S2 or DVB-T/T2). There can be several streams. First come stays until it ends, as before; anybody else brings up the "waiting" message, and the lowest panel number goes next. The main page has a small tile for each.
+- **SRT streams**, from the Honywood hub or any Lynx-Edge. While one is off air Lynx waits on the line and sees it start within a second or so; while it is on, Lynx only looks in every few seconds until it is wanted on screen, to spare a site with a monthly allowance.
+- Lynx asks the BATC hub every few seconds which receivers are live and whom they hear, and fetches a picture only from the one on screen.
 - **One station heard by several receivers is one station**: It is announced once, and if one receiver loses it, the next that hears it carries on ahead of anybody waiting.
-- A remote receiver is shown only while it is on the frequency you gave, as its owner can retune it. At a repeater, one that is hearing the repeater's own callsign is never shown, so it can't make a loop (on by itself for GB3 and GB7 callsigns).
-- While a hub receiver is on screen, Companion's source switching and the GPIO Tx pin follow it as they do a stream. QRZ, Slack and Pathfinder don't log its contacts yet.
-- **A MiniTiouner on Lynx's own USB is a Nona-Watch source too**, as is a Remote Rx sent straight to this Lynx: Tick it in the Nona-Watch card. It ranks with the local receivers, ahead of the stream and the hub's. QRZ, Slack, Pathfinder, Companion and the GPIO Tx pin all follow it, and its contacts are logged even when another source is on screen. With no Picotuner in the watch, Lynx rests on it while nothing is being received.
+- A remote receiver is shown only while it is on the frequency you gave, as its owner can retune it. At a repeater, one that is hearing the repeater's own callsign, or an SRT stream of the repeater's own output, is never shown, so it can't make a loop (on by itself for GB3 and GB7 callsigns).
+- QRZ, Slack, Companion and the GPIO Tx pin follow a MiniTiouner or direct Remote Rx, and its contacts are logged even when another source is on screen. With no PicoTuner in the watch, Lynx rests on it while nothing is being received. While a hub receiver or a stream is on screen, Companion and the Tx pin follow it, but QRZ, Slack and Pathfinder don't log its contacts yet.
 - Existing Tri-Watch settings carry on as they are.
 
 ## 2026-12-16

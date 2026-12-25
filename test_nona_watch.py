@@ -45,6 +45,11 @@ class List(unittest.TestCase):
         self.assertEqual((g["rx-a"]["khz"], g["rx-a"]["callsign"], g["rx-a"]["town"]), (437021, "G8YTZ", "Petts Wood"))
         self.assertEqual((g["rx-b"]["live"], g["rx-b"]["callsign"]), (False, ""))
 
+    def test_kind_of_receiver(self):
+        kinds = [H.parse([b'{"v":1,"n":1}', rx(**k)])["rx-a"]["kind"] for k in
+                 ({"tuner": "knucker"}, {"tuner": "minitiouner"}, {"tuner": "picotuner"}, {"tuner": "new"}, {})]
+        self.assertEqual(kinds, ["DVB-T/T2", "DVB-S/S2", "DVB-S/S2", "", ""])
+
     def test_not_whole(self):
         for m in ([], [rx()], [b'{"v":1,"n":2}', rx()], [b'{"v":2,"n":0}'], [b"junk"], [b"[1]"]):
             self.assertIsNone(H.parse(m))
@@ -149,6 +154,69 @@ class Picker(unittest.TestCase):
             Clock.now += 2
             self.a.step({0: False, 2: True}, self.cfg, lambda i, s: "")
         self.assertEqual(self.a.displayed_idx, 2)
+
+
+class Srt(unittest.TestCase):
+    def test_watching_a_stream(self):
+        says, asked = [], []
+        w = H.StreamWatch(("h", 1), "gb3uv", look=lambda h, n, t: (asked.append(t), says.pop(0))[1])
+        def go(answer):
+            says.append(answer)
+            return w.once(), w.is_active, w.reachable
+        self.assertEqual(go(None), (5, False, False))
+        self.assertEqual(go(False), (0, False, True))
+        self.assertEqual(go(True), (15, True, True))
+        w.on_screen = lambda: True
+        self.assertEqual(go(True), (5, True, True))
+        self.assertEqual(go(False), (0, True, True))        # one empty look isn't the end
+        self.assertEqual(go(False), (0, False, True))
+        self.assertEqual(asked, [60, 60, 60, 3, 3, 3])      # waits on the line only while there is nothing
+
+
+class Panels(unittest.TestCase):
+    """Nine panels, any receiver in any of them."""
+
+    def go(self, *panels):
+        from types import SimpleNamespace as P
+        import re
+        with open(os.path.join(HERE, "lynx_app.py"), encoding="utf-8") as f:
+            body = [n for n in ast.parse(f.read()).body if getattr(n, "name", None) in ("_nona_sources", "_nona_short", "_nona_srt_hub")]
+        ns = {"re": re, "lynx_hub_list": H}
+        exec(compile(ast.Module(body, []), "lynx_app.py", "exec"), ns)
+        blank = dict(label="", rcv=1, fplug="a", freq=0, sr=0, lnb_lo_khz=0, callsign="", slot="usb", name="", srt=False,
+                     domain="", app="", streamname="", port=1935, waiting_message="")
+        return ns["_nona_sources"]([P(**{**blank, "panel": n, **p}) for n, p in panels])
+
+    RF = {"type": "rf", "freq": 437000, "sr": 333}
+    TV = {"type": "stream", "domain": "d", "app": "live", "streamname": "gb3jt"}
+
+    def test_any_mix_in_number_order(self):
+        got = self.go((9, self.RF), (2, {"type": "remote", "name": "rx-a"}), (4, self.TV), (5, self.TV), (1, {"type": "slave"}))
+        self.assertEqual([(g["panel"], g["type"]) for g in got], [(1, "slave"), (2, "remote"), (4, "stream"), (5, "stream"), (9, "rf")])
+        self.assertTrue(all(g["enabled"] for g in got))
+        self.assertEqual(len(self.go(*((n, {"type": "remote", "name": f"rx-{n}"}) for n in range(1, 10)))), 9)
+        self.assertEqual(self.go(), [])
+
+    def test_batc_and_srt_streams_together(self):
+        srt = {"type": "stream", "srt": True, "domain": "watch.lynx-datv.uk", "port": 8890, "streamname": " GB3UV "}
+        got = self.go((1, self.TV), (2, srt), (3, {**srt, "streamname": "gb3jv"}))
+        self.assertEqual([(g.get("srt"), g["streamname"]) for g in got], [(None, "gb3jt"), (True, "gb3uv"), (True, "gb3jv")])
+        for bad in ({"streamname": "a';b"}, {"domain": "x';y"}, {"port": 0}):
+            with self.assertRaisesRegex(ValueError, "Panel 2: an SRT stream"):
+                self.go((2, {**srt, **bad}))
+
+    def test_refused_and_says_which(self):
+        for words, *panels in (("Panel 3: Picotuner Rx 1 is in panel 1 already", (1, self.RF), (3, self.RF)),
+                               ("Panel 2: the USB MiniTiouner is in panel 1", (1, {"type": "slave"}), (2, {"type": "slave"})),
+                               ("Panel 7: A is in panel 6", (6, {"type": "remote", "name": "rx-a"}), (7, {"type": "remote", "name": "rx-a"})),
+                               ("Panel 1: it needs a frequency", (1, {**self.RF, "freq": 0})),
+                               ("Panel 4: a stream needs its name", (4, {**self.TV, "streamname": " "})),
+                               ("nine", (10, self.RF)), ("nine", (1, self.RF), (1, self.TV)),
+                               ("Panel 1: not a receiver's name", (1, {"type": "remote", "name": "a';b"})),
+                               ("Panel 1: no such receiver", (1, {"type": "slave", "slot": "7"})),
+                               ("Panel 1: not a kind", (1, {"type": "x"}))):
+            with self.assertRaisesRegex(ValueError, words):
+                self.go(*panels)
 
 
 class MiniTiouner(unittest.TestCase):

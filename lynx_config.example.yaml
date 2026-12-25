@@ -176,17 +176,22 @@ relay:
   enabled: false
   rtmp_url: ''
 
-# Nona-Watch (25 Dec 2026): the three sources below, a MiniTiouner, and up to
-# six remote receivers from the BATC hub, nine in all. It keeps the name tri_watch here, so an
-# existing file carries on as it is. Choose them on the Config page; each is
-#   - type: remote
+# Nona-Watch (25 Dec 2026): nine panels, any receiver in any of them, chosen on
+# the Config page. It keeps the name tri_watch here, so an existing file carries
+# on as it is. "panel" (1 to 9) is where the page shows a source. Beside rf and
+# stream, described below, a source can be
+#   - type: remote         # a member's receiver on the BATC hub
 #     name: rx-g8ytz       # as the hub lists it
 #     freq: 437000         # kHz: shown only while it is tuned to this; 0 = any
-#     label: ''
 #     enabled: true
-# The MiniTiouner on this Lynx's USB, or a Remote Rx sent straight here, is
-#   - type: slave
+#   - type: slave          # the MiniTiouner on this Lynx's USB, or a direct Remote Rx
 #     slot: usb            # or '0' to '2', a direct Remote Rx, in config order
+#     enabled: true
+#   - type: stream         # an SRT stream from a Lynx-Edge hub
+#     srt: true
+#     domain: watch.lynx-datv.uk
+#     port: 8890
+#     streamname: gb3oo
 #     enabled: true
 # and beside "sources", both optional:
 #   hub: ''                # host:port; blank is the BATC hub
