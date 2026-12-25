@@ -6962,6 +6962,14 @@ def _default_tri_watch_label(src_cfg):
         return remote_display_name(i) if i is not None else "USB MiniTiouner" if src_cfg.get('slot') == 'usb' else "Remote Rx"
     return "Unknown source"
 
+def _nona_key(src_cfg):
+    """What a source is, in a word: how the Nona-Watch page tells whether a
+    panel is still as Lynx is running it. nonaRunning() there must match."""
+    kind = src_cfg.get('type')
+    if kind == 'stream':
+        return f"{'srt' if src_cfg.get('srt') else 'stream'}:{str(src_cfg.get('streamname') or '').lower()}"
+    return f"{kind}:{src_cfg.get({'rf': 'rcv', 'slave': 'slot'}.get(kind, 'name'))}"
+
 def _nona_srt_hub(src_cfg):
     return lynx_hub_list.parse_hub(f"{src_cfg.get('domain')}:{src_cfg.get('port')}")
 
@@ -7145,6 +7153,7 @@ def get_tri_watch_status():
             "idx": idx,
             "type": src_type,
             "panel": src_cfg.get('panel') or idx + 1,
+            "key": _nona_key(src_cfg),
             "label": src_cfg.get('label') or _default_tri_watch_label(src_cfg),
         }
         if src_type == 'rf':
@@ -10503,6 +10512,7 @@ def diagnostics_page():
             <div class="d-flex gap-2 mb-2">
                 <a href="/" class="btn btn-sm btn-outline-light">&#x1F3E0; Receiver</a>
                 <a href="/config" class="btn btn-sm btn-outline-light">&#x2699;&#xFE0F; Config</a>
+                <a href="/nona-watch" class="btn btn-sm btn-outline-light">&#x1F500; Nona-Watch</a>
                 <a href="/docs" class="btn btn-sm btn-outline-light">&#x1F4D6; API Docs</a>
             </div>
             <small class="text-muted">mpv start/stop events - auto-refreshes every 5s.</small>
@@ -10710,6 +10720,11 @@ setInterval(refresh, 5000);
 </body>
 </html>"""
 
+@app.get("/nona-watch", response_class=HTMLResponse, include_in_schema=False)
+def nona_watch_page():
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "nona_watch.html"), encoding="utf-8") as f:
+        return HTMLResponse(f.read(), headers={"Cache-Control": "no-cache"})
+
 @app.get("/config", response_class=HTMLResponse, include_in_schema=False)
 def config_page():
     return """<!DOCTYPE html>
@@ -10783,6 +10798,7 @@ def config_page():
             <h2 class="lynx-title">&#x25B6; LYNX CONFIGURATION</h2>
             <div class="d-flex gap-2">
                 <a href="/" class="btn btn-sm btn-outline-light">&#x1F3E0; Receiver</a>
+                <a href="/nona-watch" class="btn btn-sm btn-outline-light">&#x1F500; Nona-Watch</a>
                 <a href="/diagnostics" class="btn btn-sm btn-outline-light">&#x1F4CA; Diagnostics</a>
                 <a href="/docs" class="btn btn-sm btn-outline-light">&#x1F4D6; API Docs</a>
             </div>
@@ -11695,52 +11711,6 @@ def config_page():
 
     </div>
 
-    <div class="row g-3 mt-1">
-        <div class="col-12">
-            <div class="card mb-3">
-                <div class="card-header">&#x1F500; Nona-Watch</div>
-                <div class="card-body">
-                    <div class="form-check form-switch mb-2">
-                        <input class="form-check-input" type="checkbox" id="tw-enabled-input">
-                        <label class="form-check-label" for="tw-enabled-input">Nona-Watch enabled</label>
-                    </div>
-                    <p class="text-muted small">
-                        Nine panels: choose any receiver or stream in each. The first to come
-                        up is shown and stays until it ends; anybody else brings up a "waiting"
-                        message. If several are up when it ends, the lowest panel number goes
-                        first. One station heard by several receivers counts once, and if one
-                        loses it, the next carries on. A stream that is on all day keeps the
-                        screen all day, so use inputs here, not a repeater's output.
-                        Reboot Lynx after saving.
-                    </p>
-                    <div class="row g-3" id="nona-panels"></div>
-                    <template id="nona-converters">
-                                <option value="0">None (direct)</option>
-                                <option value="9750000">Ku 9750 MHz (QO-100 std.)</option>
-                                <option value="9000000">Ku 9000 MHz (QO-100, 9-10GHz mod. LNB)</option>
-                                <option value="10600000">Ku 10600 MHz</option>
-                                <option value="10750000">Ku 10750 MHz</option>
-                                <option value="5150000">C-band 5150 MHz (3.4 GHz)</option>
-                                <option value="929000" data-nodc="1">Icom IC-9700 23cm IF (929 MHz) - plug B only</option>
-                                <option value="120000" data-nodc="1">Airspy SpyVerter up-conv. (120 MHz) - plug B only</option>
-                                <option value="custom">Custom LO...</option>
-                    </template>
-                    <div class="form-check form-switch mt-3 mb-2">
-                        <input class="form-check-input" type="checkbox" id="nona-loop-input">
-                        <label class="form-check-label" for="nona-loop-input">This Lynx feeds a repeater: never show a remote receiver that is hearing our own callsign, as that would make a loop</label>
-                    </div>
-                    <div class="small text-muted" id="nona-status" role="status"></div>
-                    <label for="nona-hub-input" class="small mt-2">Hub address (blank: the BATC hub)</label>
-                    <input type="text" class="form-control mb-2" id="nona-hub-input" onchange="findNona()" style="max-width:20rem" placeholder="blank: the BATC hub" autocomplete="off">
-                    <div class="mt-3 d-flex align-items-center gap-2">
-                        <button class="btn btn-save" onclick="saveTriWatch()">Save Nona-Watch</button>
-                        <span class="save-status" id="tw-save-status"></span>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
 </div>
 
 <script>
@@ -11795,86 +11765,6 @@ function setupRevealButtons() {
     });
 }
 setupRevealButtons();
-
-// Tri-Watch's converter selectors. These live on THIS page because the
-// Tri-Watch fields do - the Config and Receiver pages are separate
-// documents with separate scripts, and a function defined on one is
-// simply not there on the other. Defining these alongside the manual
-// tune page's equivalents left the calls below throwing
-// "setTwLnbLo is not defined", which aborted the rest of the form load
-// and left every field after it - the whole stream section - blank.
-function nonaConverterRules(sel, plugSel) {
-    // Same rule as the manual tune page, plus the plug restriction. Two
-    // conditions have to hold before an up-converter or an IF output can
-    // be chosen at all:
-    //
-    //   1. plug B has no voltage generator fitted, and
-    //   2. plug B is the plug selected
-    //
-    // Plug A always carries 13/18V from the moment the board powers up,
-    // before Lynx is running, so its own software state is irrelevant -
-    // it can never be made safe. Only the absence of a generator, or a
-    // DC block, protects the equipment, which is what the warning below
-    // the selector says.
-    //
-    // The rule works in both directions, since it is the COMBINATION
-    // that is unsafe: the converters cannot be chosen while plug A is
-    // selected, and plug A cannot be chosen while one of them is.
-    //
-    // A Custom LO is left alone deliberately - it may perfectly well be
-    // an unlisted LNB that needs its supply.
-    const bAbsent = !!(twLnbPsuState && twLnbPsuState['plug_b'] === 'absent');
-    const onPlugA = !!(plugSel && plugSel.value === 'a');
-    for (const opt of sel.options) {
-        if (opt.dataset && opt.dataset.nodc === '1') {
-            opt.disabled = onPlugA || !bAbsent;
-            opt.title = onPlugA
-                ? 'Not available on plug A: it carries 13/18V LNB supply from the moment the '
-                  + 'board powers up, before Lynx starts, and would destroy this equipment. '
-                  + 'Select plug B first.'
-                : (!bAbsent
-                    ? 'Unavailable: a voltage generator is fitted on plug B, or its state is '
-                      + 'not yet known. It has to be physically removed before this can be '
-                      + 'connected.'
-                    : 'Connect to plug B, with the PicoTuner supply jumper removed.');
-        }
-    }
-
-    const chosen = sel.options[sel.selectedIndex];
-    const noDc = !!(chosen && chosen.dataset && chosen.dataset.nodc === '1');
-    if (plugSel) {
-        for (const opt of plugSel.options) {
-            if (opt.value === 'a') {
-                opt.disabled = noDc;
-                opt.title = noDc
-                    ? 'Plug A carries 13/18V from power-up, before Lynx starts. The selected '
-                      + 'converter would be destroyed. Use plug B.'
-                    : '';
-            }
-        }
-    }
-}
-
-let twLnbPsuState = null;
-
-// Read plug B's generator state, so the no-DC converters can be offered
-// only where there is none. Plain fetch, as the rest of this page uses -
-// api() is defined on the Receiver page, not this one.
-async function loadTwLnbPsuState() {
-    try {
-        const r = await fetch('/api/status');
-        const st = await r.json();
-        twLnbPsuState = st?.picotuner?.lnb_psu || null;
-    } catch (e) {
-        // Logged rather than swallowed: a silent failure here disables
-        // the presets, which is indistinguishable from a deliberate
-        // restriction and very hard to diagnose.
-        console.error('could not read LNB PSU state:', e);
-        twLnbPsuState = null;
-    }
-    document.querySelectorAll('#nona-panels [data-converter]').forEach(sel =>
-        nonaConverterRules(sel, sel.closest('.nona-panel').querySelector('[data-plug]')));
-}
 
 async function loadCurrentConfig() {
     try {
@@ -12088,16 +11978,6 @@ async function loadCurrentConfig() {
         // its value once populated, defaulting sensibly if unset.
         await loadGpioPinList(gpio.pin ?? 11);
 
-        // Tri-Watch: sources is a list (any mix of Rx1/Rx2/stream, in
-        // any order) rather than fixed fields, so each is found by
-        // type/rcv rather than assumed to be at a fixed index.
-        const tw = cfg.tri_watch || {};
-        document.getElementById('tw-enabled-input').checked = tw.enabled || false;
-        nonaLoad(cfg, tw.sources || []);
-        document.getElementById('nona-hub-input').value = tw.hub || '';
-        document.getElementById('nona-loop-input').checked = tw.loop_guard ?? /^GB[37]/i.test(cfg.site?.callsign || '');
-        drawNona();
-        findNona();
     } catch (e) {
         console.error('Failed to load config', e);
     }
@@ -13144,169 +13024,6 @@ async function saveGpioTx() {
     }
 }
 
-// Nona-Watch: nine panels, any receiver in any of them, tried in number
-// order. What the hub says goes in as text, never as HTML.
-let nonaPanels = Array.from({length: 9}, () => ({}));
-let nonaHere = [];          // the MiniTiouner on this machine's USB, and direct Remote Rxs: [slot, name, switched on]
-let nonaFound = null;       // the hub's list, once it has answered
-function nonaEl(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
-    return e;
-}
-function nonaCall(name) { return (name.startsWith('rx-') ? name.slice(3) : name).toUpperCase(); }
-function nonaKey(p) {
-    return p.type === 'rf' ? 'rf:' + p.rcv : p.type === 'slave' ? 'slave:' + p.slot
-        : p.type === 'remote' ? 'remote:' + p.name : p.type === 'stream' && p.srt ? 'srt' : p.type || '';
-}
-function nonaLoad(cfg, sources) {
-    const mini = cfg.local_minitiouner || {};
-    const direct = Array.isArray(cfg.remote_sources) ? cfg.remote_sources : cfg.remote_source ? [cfg.remote_source] : [];
-    nonaHere = [['usb', mini.name && mini.name !== 'USB Minitiouner' ? 'USB MiniTiouner: ' + mini.name : 'USB MiniTiouner', !!mini.enabled]];
-    direct.slice(0, 3).forEach((r, i) => {
-        if (r && !r._placeholder) nonaHere.push([String(i), 'Remote Rx' + (direct.length > 1 ? ' ' + (i + 1) : '') + (r.name ? ': ' + r.name : ''), !!r.enabled]);
-    });
-    nonaPanels = Array.from({length: 9}, () => ({}));
-    // Settings from before the panels have no number: they take the free ones in order.
-    const on = sources.filter(s => s.enabled !== false), rest = [];
-    on.forEach(s => { if (s.panel >= 1 && s.panel <= 9 && !nonaPanels[s.panel - 1].type) nonaPanels[s.panel - 1] = {...s}; else rest.push(s); });
-    rest.forEach(s => { const i = nonaPanels.findIndex(p => !p.type); if (i >= 0) nonaPanels[i] = {...s}; });
-}
-// The choices in one panel. One already in another panel is greyed out,
-// except a stream: there can be several.
-function nonaChoices(sel, i) {
-    const mine = nonaKey(nonaPanels[i]), used = {};
-    nonaPanels.forEach((p, n) => { if (n !== i && p.type && !['stream', 'srt'].includes(nonaKey(p))) used[nonaKey(p)] = n + 1; });
-    const opt = (key, text, off) => {
-        const o = nonaEl('option', '', text + (used[key] ? ' (in panel ' + used[key] + ')' : '')); o.value = key;
-        o.disabled = (!!used[key] || !!off) && key !== mine; o.selected = key === mine;
-        return o;
-    };
-    const group = (name, list) => { const g = nonaEl('optgroup'); g.label = name; g.append(...list); return g; };
-    const hub = (nonaFound || []).map(r => opt('remote:' + r.name, nonaCall(r.name) + (r.town ? ', ' + r.town : '') + (r.kind ? ', ' + r.kind : '')
-        + (r.live ? ' (receiving ' + (r.callsign || 'a signal') + ')' : '')));
-    if (mine.startsWith('remote:') && !(nonaFound || []).some(r => 'remote:' + r.name === mine))
-        hub.unshift(opt(mine, nonaCall(nonaPanels[i].name) + (nonaFound ? ' (not on the hub now)' : '')));
-    if (!hub.length) hub.push(opt('none', nonaFound ? 'None on the hub' : 'Asking the hub...', true));
-    const here = nonaHere.map(([slot, name, on]) => opt('slave:' + slot, name + (on ? '' : ' (switch it on in its own card)'), !on));
-    if (mine.startsWith('slave:') && !nonaHere.some(([slot]) => 'slave:' + slot === mine)) here.push(opt(mine, 'Remote Rx (not set up)'));
-    sel.replaceChildren(opt('', 'Not used'),
-        group('On this Lynx', [opt('rf:1', 'PicoTuner Rx 1'), opt('rf:2', 'PicoTuner Rx 2'), ...here]),
-        group('Internet', [opt('stream', 'BATC stream (RTMP)'), opt('srt', 'SRT stream (Honywood hub)')]),
-        group('Remote receivers on the BATC hub', hub));
-}
-function nonaAllChoices() { document.querySelectorAll('#nona-panels [data-choice]').forEach(sel => nonaChoices(sel, +sel.dataset.choice)); }
-function nonaChoose(i, key) {
-    const [type, what] = [key.split(':')[0], key.slice(key.indexOf(':') + 1)];
-    const rx = (nonaFound || []).find(r => r.name === what);
-    nonaPanels[i] = type === 'rf' ? {type, rcv: +what, fplug: what === '2' ? 'b' : 'a'}
-        : type === 'slave' ? {type, slot: what}
-        : type === 'stream' ? {type, domain: 'rtmp.batc.org.uk', app: 'live', port: 1935}
-        : type === 'srt' ? {type: 'stream', srt: true, domain: 'watch.lynx-datv.uk', port: 8890}
-        : type === 'remote' ? {type, name: what, freq: rx && rx.khz ? Math.round(rx.khz / 100) * 100 : 0} : {};
-    drawNona();
-    document.querySelector('#nona-panels [data-choice="' + i + '"]').focus();
-}
-function nonaFields(p, i) {
-    const n = 'Panel ' + (i + 1) + ': ';
-    const field = (key, words, hint, number) => {
-        const l = nonaEl('label', 'small d-block mb-2', words), e = nonaEl('input', 'form-control');
-        e.type = number ? 'number' : 'text'; e.value = p[key] || ''; e.placeholder = hint; e.dataset.field = key; e.setAttribute('aria-label', n + words);
-        e.oninput = () => { p[key] = number ? parseInt(e.value) || 0 : e.value; };
-        l.append(e); return l;
-    };
-    const label = field('label', 'Label (optional)', 'What to call it');
-    if (p.type === 'slave') return [nonaEl('p', 'small text-muted mb-2', 'Its frequency and symbol rate are set in its own card on this page.'), label];
-    if (p.type === 'remote') {
-        const r = (nonaFound || []).find(x => x.name === p.name);
-        return [field('freq', 'Frequency (kHz)', '0: any', true),
-            ...(r && r.kind ? [nonaEl('p', 'small mb-2', r.kind + ' receiver')] : []),
-            nonaEl('p', 'small text-muted mb-2', 'Shown only while it is on this frequency, as its owner can retune it. 0 is any.'
-                + (r && r.khz ? ' It is on ' + (r.khz / 1000).toFixed(3) + ' MHz now.' : '')), label];
-    }
-    if (p.type === 'stream') {
-        const home = p.srt ? 'watch.lynx-datv.uk' : 'rtmp.batc.org.uk', more = nonaEl('details', 'small');
-        more.append(nonaEl('summary', 'mb-2', 'Another server, or your own waiting message'), field('domain', 'Server', home),
-            ...(p.srt ? [] : [field('app', 'App', 'live')]), field('port', 'Port', p.srt ? '8890' : '1935', true),
-            field('waiting_message', 'Waiting message', 'Blank: the usual wording'));
-        more.open = (p.domain || '') !== home || (!p.srt && p.app !== 'live') || !!p.waiting_message;
-        return [field('streamname', 'Stream name', p.srt ? 'e.g. gb3oo' : 'e.g. gb3jtinput'), label, more];
-    }
-    if (p.type !== 'rf') return [];
-    const conv = nonaEl('select', 'form-control'), plug = nonaEl('select', 'form-control'), own = nonaEl('input', 'form-control mt-1');
-    conv.append(document.getElementById('nona-converters').content.cloneNode(true)); conv.dataset.converter = i; conv.style.appearance = plug.style.appearance = 'auto'; conv.setAttribute('aria-label', n + 'Converter LO');
-    const lo = String(p.lnb_lo_khz || 0), listed = [...conv.options].some(o => o.value === lo);
-    conv.value = listed ? lo : 'custom'; own.type = 'number'; own.placeholder = 'Converter LO (kHz)'; own.value = listed ? '' : lo; own.setAttribute('aria-label', n + 'Custom LO, kHz');
-    [['a', 'A'], ['b', 'B']].forEach(([v, t]) => { const o = nonaEl('option', '', t); o.value = v; plug.append(o); });
-    plug.value = p.fplug || 'a'; plug.dataset.plug = i; plug.setAttribute('aria-label', n + 'Plug');
-    const changed = () => {
-        own.style.display = conv.value === 'custom' ? '' : 'none';
-        p.lnb_lo_khz = parseInt(conv.value === 'custom' ? own.value : conv.value) || 0; p.fplug = plug.value;
-        nonaConverterRules(conv, plug);
-    };
-    conv.onchange = plug.onchange = own.oninput = changed; changed();
-    const cl = nonaEl('label', 'small d-block mb-2', 'Converter LO'), pl = nonaEl('label', 'small d-block mb-2', 'Plug'); cl.append(conv, own); pl.append(plug);
-    const warn = nonaEl('div', 'small mb-2'), bold = nonaEl('strong', '', "Up-converter or IF output? Check the PicoTuner's LNB supply jumper first. "); warn.style.color = '#d98a1e';
-    warn.append(bold, 'Plug A carries 13/18V from the moment the board powers up, long before Lynx is running, so nothing in software can make it safe. '
-        + "A SpyVerter expects 4.2-5.5V on that pin and an IC-9700's IF is an output: either is destroyed by it, once, silently. "
-        + 'Remove the jumper for whichever plug it is on, or fit a DC block inline.');
-    return [field('freq', 'Frequency (kHz)', 'e.g. 437000', true), field('sr', 'Symbol rate (kS/s)', 'e.g. 333', true), cl, warn, pl, label,
-        field('callsign', 'Expected callsign', 'e.g. GB3JT')];
-}
-function drawNona() {
-    document.getElementById('nona-panels').replaceChildren(...nonaPanels.map((p, i) => {
-        const col = nonaEl('div', 'col-md-4'), box = nonaEl('div', 'nona-panel h-100 p-3'), top = nonaEl('div', 'd-flex align-items-center gap-2 mb-2');
-        box.style.cssText = 'border:1px solid ' + (p.type ? '#4d79b8' : '#0f3460') + ';border-radius:6px'; box.dataset.panel = i + 1;
-        const sel = nonaEl('select', 'form-control mb-2'); sel.dataset.choice = i; sel.setAttribute('aria-label', 'Panel ' + (i + 1) + ': receiver'); sel.style.appearance = 'auto'; nonaChoices(sel, i);
-        sel.onchange = () => nonaChoose(i, sel.value);
-        const move = (by, sign, words) => {
-            const b = nonaEl('button', 'btn btn-sm btn-outline-light', sign); b.type = 'button'; b.disabled = !nonaPanels[i + by];
-            b.setAttribute('aria-label', 'Panel ' + (i + 1) + ': ' + words); b.title = words;
-            b.onclick = () => { [nonaPanels[i], nonaPanels[i + by]] = [nonaPanels[i + by], nonaPanels[i]]; drawNona(); };
-            return b;
-        };
-        top.append(nonaEl('strong', 'flex-grow-1', String(i + 1)), move(-1, '<', 'swap with the panel before'), move(1, '>', 'swap with the panel after'));
-        box.append(top, sel, ...nonaFields(p, i)); col.append(box);
-        return col;
-    }));
-}
-async function findNona() {
-    const st = document.getElementById('nona-status');
-    try {
-        const r = await fetch('/api/nona/receivers?hub=' + encodeURIComponent(document.getElementById('nona-hub-input').value.trim()));
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.detail || 'The hub did not answer.');
-        nonaFound = d.receivers; st.textContent = '';
-    } catch (e) { nonaFound = nonaFound || []; st.textContent = 'Remote receivers: ' + e.message; }
-    nonaAllChoices();
-}
-
-async function saveTriWatch() {
-    const statusEl = document.getElementById('tw-save-status');
-    statusEl.textContent = 'Saving...';
-    statusEl.className = 'save-status text-muted';
-    try {
-        const r = await fetch('/api/config', {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({tri_watch: {
-                enabled: document.getElementById('tw-enabled-input').checked,
-                panels: nonaPanels.map((p, i) => ({...p, panel: i + 1})).filter(p => p.type),
-                hub: document.getElementById('nona-hub-input').value.trim(),
-                loop_guard: document.getElementById('nona-loop-input').checked,
-            }})
-        });
-        if (!r.ok) {
-            const d = await r.json().catch(() => ({}));
-            throw new Error(typeof d.detail === 'string' ? d.detail : 'Lynx did not accept that.');
-        }
-        statusEl.textContent = 'Saved. Reboot Lynx to use it.';
-        statusEl.className = 'save-status text-warning';
-    } catch (e) {
-        statusEl.textContent = 'Not saved. ' + e.message;
-        statusEl.className = 'save-status text-danger';
-    }
-}
-
 async function loadDiscoveredPicotuners() {
     const listEl = document.getElementById('discovered-picotuners-list');
     try {
@@ -13331,7 +13048,6 @@ async function loadDiscoveredPicotuners() {
 }
 
 loadCurrentConfig();
-loadTwLnbPsuState();
 loadGnssStatus();
 loadDiscoveredPicotuners();
 setInterval(loadDiscoveredPicotuners, 5000);
@@ -16189,9 +15905,10 @@ def web_ui():
     <div class="row mb-3">
         <div class="col">
             <h2 class="lynx-title">&#x25B6; LYNX DATV RECEIVER</h2>
-            <div class="d-flex gap-2 mb-2">
+            <div class="d-flex flex-wrap gap-2 mb-2">
                 <a href="/diagnostics" class="btn btn-sm btn-outline-light">&#x1F4CA; Diagnostics</a>
                 <a href="/config" class="btn btn-sm btn-outline-light">&#x2699;&#xFE0F; Config</a>
+                <a href="/nona-watch" class="btn btn-sm btn-outline-light">&#x1F500; Nona-Watch</a>
                 <a href="/docs" class="btn btn-sm btn-outline-light">&#x1F4D6; API Docs</a>
                 <!-- Rendered disabled rather than hidden when switched off:
                      a button that simply is not there teaches nobody the

@@ -156,6 +156,17 @@ class Picker(unittest.TestCase):
         self.assertEqual(self.a.displayed_idx, 2)
 
 
+class Page(unittest.TestCase):
+    def test_script_parses(self):
+        import re, shutil, subprocess
+        if not shutil.which("node"):
+            self.skipTest("no node here")
+        with open(os.path.join(HERE, "nona_watch.html"), encoding="utf-8") as f:
+            js = re.search(r"<script>(.*)</script>", f.read(), re.S).group(1)
+        r = subprocess.run(["node", "--check", "-"], input=js, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class Srt(unittest.TestCase):
     def test_watching_a_stream(self):
         says, asked = [], []
