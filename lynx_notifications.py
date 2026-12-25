@@ -713,7 +713,7 @@ class NotificationManager:
     def __init__(self, picotuner_state, picotuner_state_b, get_config, record_event=None,
                  get_on_air_from_if=None, get_tri_watch_displayed_rcv=None, get_tri_watch_enabled=None,
                  get_stream_active=None, get_diversity_enabled=None,
-                 get_displayed_remote=None):
+                 get_displayed_remote=None, get_watched_slaves=None):
         self.picotuner_state = picotuner_state
         self.picotuner_state_b = picotuner_state_b
         self.get_config = get_config
@@ -783,6 +783,9 @@ class NotificationManager:
         # Only the one ON SCREEN counts: it is the picture being sent.
         # Optional, so an older caller behaves exactly as before.
         self.get_displayed_remote = get_displayed_remote or (lambda: None)
+        # Nona-Watch's MiniTiouner and direct Remote Rxs, {key: state}: logged
+        # each on its own, as Rx 1 and Rx 2 are, whatever is on screen.
+        self.get_watched_slaves = get_watched_slaves or (lambda: {})
 
         self._stop_event = threading.Event()
         self._thread = None
@@ -955,6 +958,8 @@ class NotificationManager:
                 return float(v)
             except (TypeError, ValueError):
                 return None
+        if rcv not in (1, 2):           # one of get_watched_slaves()
+            return self._source_data_from(self.get_watched_slaves().get(rcv) or {}, to_float, None)
         src = self.picotuner_state_b if rcv == 2 else self.picotuner_state
         return self._source_data_from(src, to_float, rcv)
 
@@ -1316,18 +1321,28 @@ class NotificationManager:
         qrz_cfg = notif_cfg.get('qrz', {})
         slack_cfg = notif_cfg.get('slack', {})
 
-        for rcv in (1, 2):
+        try:
+            slaves = self.get_watched_slaves()
+        except Exception as e:
+            print(f"[notifications] watched-receiver check failed: {e}")
+            slaves = {}
+        for rcv in (1, 2, *slaves):
             # Only track a receiver that's actually configured and
             # enabled as a tri_watch source - one that isn't has no
             # business independently triggering anything here.
-            rcv_enabled = any(
+            rcv_enabled = rcv in slaves or any(
                 src.get('type') == 'rf' and src.get('rcv') == rcv and src.get('enabled', False)
                 for src in sources
             )
             if not rcv_enabled:
                 continue
 
-            state = self.picotuner_state_b if rcv == 2 else self.picotuner_state
+            if rcv in slaves:
+                state = slaves[rcv]
+                for d in (self._tw_lock_streak, self._tw_loss_streak, self._tw_confirmed_locked):
+                    d.setdefault(rcv, 0)
+            else:
+                state = self.picotuner_state_b if rcv == 2 else self.picotuner_state
             locked = state.get("locked", False)
 
             if locked:

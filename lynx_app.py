@@ -3441,7 +3441,10 @@ def rf_mpv_lifecycle_monitor():
             # fully separate branch, not interleaved with the existing,
             # proven non-tri_watch logic below, specifically to leave
             # that logic completely untouched and at zero added risk.
-            if tri_watch_enabled:
+            #
+            # Except with a MiniTiouner or direct Remote Rx on screen:
+            # that is looked after below, exactly as with the watch off.
+            if tri_watch_enabled and not receiver_is_remote(active_receiver_id() or 0):
                 if tri_watch_target_rcv is None:
                     # No RF source is what tri_watch currently wants
                     # displayed (a stream is showing, or it's idle) -
@@ -6673,6 +6676,7 @@ class TriWatchSourcesUpdate(BaseModel):
     rx2: TriWatchRfSourceUpdate
     stream: TriWatchStreamSourceUpdate
     remotes: Optional[List[NonaRemoteUpdate]] = None    # None: a page from before Nona-Watch, keep them
+    receivers: Optional[List[str]] = None               # "usb" and the direct Remote Rx slots, "0" to "2"; None as above
     hub: Optional[str] = None
     loop_guard: Optional[bool] = None
 
@@ -6938,7 +6942,65 @@ def _default_tri_watch_label(src_cfg):
         return src_cfg.get('streamname', 'Stream')
     elif src_cfg.get('type') == 'remote':
         return _nona_short(src_cfg.get('name'))
+    elif src_cfg.get('type') == 'slave':
+        i = _nona_slot(src_cfg)
+        return remote_display_name(i) if i is not None else "USB MiniTiouner" if src_cfg.get('slot') == 'usb' else "Remote Rx"
     return "Unknown source"
+
+def _nona_slot(src_cfg):
+    """Which of remote_states a source of type "slave" is: the MiniTiouner on
+    this machine's USB ("usb"), or a Remote Rx sent straight here (0 to 2,
+    as on the Config page). None if it isn't set up."""
+    slot = str(src_cfg.get('slot'))
+    cfgs = remote_sources_cfg()
+    i = next((n for n, c in enumerate(cfgs) if c.get('local')), None) if slot == 'usb' else int(slot) if slot.isdigit() else None
+    if i is None or i >= min(len(cfgs), len(remote_states)) or (slot != 'usb' and cfgs[i].get('local')):
+        return None
+    return i
+
+def _nona_slave(src_cfg):
+    """(its state or None, "live", "no signal", "offline" or "not set up")."""
+    i = _nona_slot(src_cfg)
+    if i is None or not remote_states[i]["enabled"]:
+        return None, "not set up"
+    st = remote_states[i]
+    if not remote_online(i) or not st["addr"]:
+        return st, "offline"
+    return st, "live" if st.get("locked") else "no signal"
+
+def _nona_slaves_for_log():
+    """For the notifications manager: every such source, to be logged as Rx 1
+    and Rx 2 are. {key: its state, not locked if it has gone quiet}"""
+    out = {}
+    for src in tri_watch_sources_cfg:
+        if src.get('enabled') and src.get('type') == 'slave':
+            st, now = _nona_slave(src)
+            if st is not None:
+                out[f"slot {src.get('slot')}"] = st if now == "live" else {**st, "locked": False}
+    return out
+
+def _nona_rest():
+    """With no Picotuner in the watch, a quiet Lynx rests on its MiniTiouner
+    (or direct Remote Rx), as it does with the watch off: its own searching
+    screen, and no restart of the picture when a station comes back. Without
+    this it showed the idle screen, which is about a Picotuner (Justin,
+    25 Dec 2026). True if there is one to rest on."""
+    srcs = [x for x in tri_watch_sources_cfg if x.get('enabled')]
+    if any(x.get('type') == 'rf' for x in srcs):
+        return False
+    for src in srcs:
+        if src.get('type') == 'slave' and _nona_slave(src)[1] in ("live", "no signal"):
+            try:
+                _nona_show_slave(_nona_slot(src))
+            except HTTPException as e:
+                print(f"[tri_watch] cannot rest on {_default_tri_watch_label(src)}: {e.detail}")
+                return False
+            return True
+    return False
+
+def _nona_show_slave(i):
+    if active_receiver_id() != REMOTE_RECEIVER_ID_BASE + i:
+        select_remote_source(i)
 
 def _nona_short(name):
     """rx-g8ytz-2 as people say it: G8YTZ-2."""
@@ -6959,6 +7021,9 @@ def _nona_station(src_cfg):
     if src_cfg.get('type') == 'remote':
         rx, now = _nona_remote(src_cfg)
         return rx['callsign'] if now == 'live' else ''
+    if src_cfg.get('type') == 'slave':
+        st, now = _nona_slave(src_cfg)
+        return (st.get('callsign') or '') if now == 'live' else ''
     return ''
 
 def get_tri_watch_status():
@@ -7018,6 +7083,10 @@ def get_tri_watch_status():
             rx, now = _nona_remote(src_cfg)
             entry.update(name=src_cfg.get('name'), active=now == 'live', state=now,
                          callsign=(rx or {}).get('callsign', ''), khz=(rx or {}).get('khz', 0))
+        elif src_type == 'slave':
+            st, now = _nona_slave(src_cfg)
+            entry.update(slot=src_cfg.get('slot'), active=now == 'live', state=now,
+                         callsign=(st or {}).get('callsign', ''))
         else:
             entry["active"] = None
         sources_out.append(entry)
@@ -7491,6 +7560,9 @@ def _build_tri_watch_message(idx, src_cfg):
         rx, _ = _nona_remote(src_cfg)
         who = (rx or {}).get('callsign') or 'A station'
         return f"{who} is waiting, received by {src_cfg.get('label') or _nona_short(src_cfg.get('name'))}"
+    elif src_cfg.get('type') == 'slave':
+        st, _ = _nona_slave(src_cfg)
+        return f"{(st or {}).get('callsign') or 'A station'} is waiting, received by {_default_tri_watch_label(src_cfg)}"
     return "Another source wants attention"
 
 
@@ -7609,6 +7681,12 @@ def _tri_watch_display_source(idx, src_cfg):
     itself."""
     global tri_watch_target_rcv, mpv_running_for_rf, current_mode
     src_type = src_cfg.get('type')
+    if src_type == 'slave':
+        _tri_watch_sync_drainers(None)
+        tri_watch_target_rcv = None
+        _nona_show_slave(_nona_slot(src_cfg))
+        print(f"[tri_watch] now displaying source {idx}: {_default_tri_watch_label(src_cfg)}")
+        return
     if src_type == 'rf':
         rcv = src_cfg.get('rcv', 1)
         # Stop draining THIS source's own port before mpv (once
@@ -7697,6 +7775,7 @@ def _tri_watch_display_source(idx, src_cfg):
         # for it to do.
         _tri_watch_sync_drainers(None)
         tri_watch_target_rcv = None
+        displayed_receiver_id = None
         url = f"rtmp://{src_cfg['domain']}/{src_cfg['app']}/{src_cfg['streamname']}"
         start_stream(StreamRequest(url=url, name=src_cfg.get('label', '')))
         print(f"[tri_watch] now displaying source {idx}: stream")
@@ -7705,6 +7784,7 @@ def _tri_watch_display_source(idx, src_cfg):
         # SRT. Played as a stream is, so the local tuners carry on watching.
         _tri_watch_sync_drainers(None)
         tri_watch_target_rcv = None
+        displayed_receiver_id = None
         rx, _ = _nona_remote(src_cfg)
         where = src_cfg.get('label') or _nona_short(src_cfg.get('name'))
         who = (rx or {}).get('callsign')
@@ -7714,7 +7794,9 @@ def _tri_watch_display_source(idx, src_cfg):
 
 def _tri_watch_go_idle():
     global tri_watch_target_rcv
-    if current_mode != "idle":
+    if _nona_rest():
+        pass
+    elif current_mode != "idle":
         stop_current()
         print("[tri_watch] no sources active - going idle")
     # No RF source is displayed while idle either - drain everything
@@ -7989,6 +8071,9 @@ def _pathfinder_current_source():
             src = tri_watch_sources_cfg[idx]
         except (IndexError, TypeError):
             return (False, 1, picotuner_state)
+        if src.get('type') == 'slave':
+            st, now = _nona_slave(src)
+            return (now == 'live', None, st or picotuner_state)
         if src.get('type') != 'rf':
             return (False, 1, picotuner_state)   # a stream - no card
         rcv = src.get('rcv', 1)
@@ -8987,6 +9072,8 @@ def tri_watch_arbitrator_loop():
                 active_map[idx] = probe.is_active if probe is not None else False
             elif src.get('type') == 'remote':
                 active_map[idx] = _nona_remote(src)[1] == 'live'
+            elif src.get('type') == 'slave':
+                active_map[idx] = _nona_slave(src)[1] == 'live'
         try:
             # One station heard by several receivers is one station.
             stations = {i: _nona_station(sources_cfg[i]) for i in active_map}
@@ -11535,8 +11622,8 @@ def config_page():
                         <label class="form-check-label" for="tw-enabled-input">Nona-Watch enabled</label>
                     </div>
                     <p class="text-muted small">
-                        Watches up to nine sources at once: Rx 1, Rx 2, a stream, and six
-                        remote receivers. The first to come up is shown and stays until it
+                        Watches up to nine sources at once: Rx 1 and Rx 2 of a Picotuner, a
+                        MiniTiouner, a stream, and members' remote receivers. The first to come up is shown and stays until it
                         ends; anybody else brings up a "waiting" message. If several are up
                         when it ends, the order here decides. One station heard by several
                         receivers counts once, and if one loses it, the next carries on.
@@ -11636,6 +11723,13 @@ def config_page():
                             <input type="text" class="form-control" id="tw-rx2-callsign-input" placeholder="e.g. GB3JT">
                         </div>
                         <div class="col-md-4">
+                    <h6 class="mb-1">MiniTiouner and direct Remote Rx</h6>
+                    <p class="text-muted small mb-2">
+                        Frequency and symbol rate are set in their own cards. With no
+                        Picotuner in the watch, Lynx rests on the first of these when nothing is
+                        being received.
+                    </p>
+                    <div id="nona-slots" class="mb-3"></div>
                             <h6 class="mb-2">Stream</h6>
                             <div class="form-check form-switch mb-2">
                                 <input class="form-check-input" type="checkbox" id="tw-stream-enabled-input">
@@ -12103,6 +12197,7 @@ async function loadCurrentConfig() {
         document.getElementById('nona-hub-input').value = tw.hub || '';
         document.getElementById('nona-loop-input').checked = tw.loop_guard ?? /^GB[37]/i.test(cfg.site?.callsign || '');
         drawNona();
+        drawNonaSlots(cfg, twSources.filter(s => s.type === 'slave').map(s => String(s.slot)));
     } catch (e) {
         console.error('Failed to load config', e);
     }
@@ -13188,6 +13283,21 @@ function drawNona() {
     if (!nonaChosen.length) box.append(nonaEl('div', 'small text-muted', 'None yet: press Find receivers.'));
     drawNonaFound();
 }
+// The MiniTiouner on this machine's USB, and any Remote Rx sent straight here.
+function drawNonaSlots(cfg, chosen) {
+    const direct = Array.isArray(cfg.remote_sources) ? cfg.remote_sources : cfg.remote_source ? [cfg.remote_source] : [];
+    const rows = [['usb', (cfg.local_minitiouner || {}).name || 'USB MiniTiouner', !!(cfg.local_minitiouner || {}).enabled]];
+    direct.slice(0, 3).forEach((r, i) => {
+        if (r && !r._placeholder && (r.enabled || chosen.includes(String(i)))) rows.push([String(i), r.name || 'Remote Rx' + (direct.length > 1 ? ' ' + (i + 1) : ''), !!r.enabled]);
+    });
+    document.getElementById('nona-slots').replaceChildren(...rows.map(([slot, name, on]) => {
+        const d = nonaEl('div', 'form-check form-switch'), i = nonaEl('input', 'form-check-input');
+        const l = nonaEl('label', 'form-check-label', 'Include ' + name + (on ? '' : ' (switch it on in its own card first)'));
+        i.type = 'checkbox'; i.id = 'nona-slot-' + slot; i.dataset.slot = slot; l.htmlFor = i.id;
+        i.checked = chosen.includes(slot); i.disabled = !on && !i.checked;
+        d.append(i, l); return d;
+    }));
+}
 let nonaFound = [];
 function drawNonaFound() {
     const have = nonaChosen.map(r => r.name);
@@ -13253,6 +13363,7 @@ async function saveTriWatch() {
                     waiting_message: document.getElementById('tw-stream-waiting-message-input').value,
                 },
                 remotes: nonaChosen.map(r => ({name: r.name, freq: r.freq || 0, label: r.label || ''})),
+                receivers: [...document.querySelectorAll('#nona-slots input:checked')].map(i => i.dataset.slot),
                 hub: document.getElementById('nona-hub-input').value.trim(),
                 loop_guard: document.getElementById('nona-loop-input').checked,
             }
@@ -15964,6 +16075,13 @@ def update_config(req: ConfigUpdateRequest):
                     "lnb_lo_khz": r.lnb_lo_khz, "label": r.label, "callsign": r.callsign,
                     "enabled": True,
                 })
+            if req.tri_watch.receivers is None:
+                new_sources += [x for x in (on_disk.get('tri_watch') or {}).get('sources') or [] if x.get('type') == 'slave']
+            else:
+                for slot in dict.fromkeys(req.tri_watch.receivers):
+                    if slot not in ("usb", "0", "1", "2"):
+                        raise HTTPException(status_code=400, detail=f"No such receiver: {slot!r}")
+                    new_sources.append({"type": "slave", "slot": slot, "enabled": True})
             if req.tri_watch.stream.enabled:
                 s = req.tri_watch.stream
                 new_sources.append({
@@ -15990,6 +16108,8 @@ def update_config(req: ConfigUpdateRequest):
                 on_disk.setdefault('tri_watch', {})['hub'] = req.tri_watch.hub.strip()
             if req.tri_watch.loop_guard is not None:
                 on_disk.setdefault('tri_watch', {})['loop_guard'] = req.tri_watch.loop_guard
+            if len(new_sources) > 9:
+                raise HTTPException(status_code=400, detail=f"That is {len(new_sources)} sources: nine at most")
             on_disk.setdefault('tri_watch', {})['enabled'] = req.tri_watch.enabled
             on_disk.setdefault('tri_watch', {})['sources'] = new_sources
 
@@ -17011,8 +17131,8 @@ async function updateStatus() {
             const parts = tw.sources.map(src => {
                 const icon = src.active ? '🟢' : (src.active === false ? '⚪' : '❓');
                 // A remote receiver says whom it hears, or why it is passed over.
-                const why = src.type !== 'remote' ? '' : src.active ? src.callsign
-                    : {elsewhere: 'on ' + (src.khz / 1000).toFixed(3) + ' MHz', ourselves: 'hearing us', unknown: 'not on the hub'}[src.state] || '';
+                const why = !['remote', 'slave'].includes(src.type) ? '' : src.active ? src.callsign
+                    : {elsewhere: 'on ' + (src.khz / 1000).toFixed(3) + ' MHz', ourselves: 'hearing us', unknown: 'not on the hub', offline: 'offline', 'not set up': 'not set up'}[src.state] || '';
                 return `${icon} ${src.label}${why ? ' (' + why + ')' : ''}`;
             });
             twLine.textContent = `Nona-Watch: ${parts.join('  |  ')}`;
@@ -18990,6 +19110,8 @@ if __name__ == "__main__":
                     print(f"[tri_watch] source {_tw_idx}: stream probe started for {_tw_src['domain']}/{_tw_src['app']}/{_tw_src['streamname']}")
                 else:
                     print(f"[tri_watch] source {_tw_idx}: type stream missing domain/app/streamname - skipping")
+            elif _tw_type == 'slave':
+                print(f"[tri_watch] source {_tw_idx}: {_default_tri_watch_label(_tw_src)}")
             elif _tw_type == 'remote':
                 if nona_hub is None:
                     _hub = lynx_hub_list.parse_hub(_tw_cfg.get('hub') or lynx_hub_list.DEFAULT_HUB)
@@ -19047,7 +19169,8 @@ if __name__ == "__main__":
         # The Remote Rx on screen, USB Minitiouner included, so it
         # switches Companion, keys GPIO Tx and logs QRZ/Slack like a
         # local tuner (2 Dec 2026).
-        get_displayed_remote=_displayed_remote_state)
+        get_displayed_remote=_displayed_remote_state,
+        get_watched_slaves=_nona_slaves_for_log)
     notification_manager.start()
     print("Picotuner monitor started.")
 

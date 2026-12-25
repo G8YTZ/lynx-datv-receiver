@@ -151,5 +151,51 @@ class Picker(unittest.TestCase):
         self.assertEqual(self.a.displayed_idx, 2)
 
 
+class MiniTiouner(unittest.TestCase):
+    """The USB MiniTiouner and a direct Remote Rx, by their slots."""
+    WANT = {"_nona_slot", "_nona_slave", "_nona_slaves_for_log", "_nona_rest", "_tri_watch_go_idle"}
+
+    def setUp(self):
+        with open(os.path.join(HERE, "lynx_app.py"), encoding="utf-8") as f:
+            body = [n for n in ast.parse(f.read()).body if getattr(n, "name", None) in self.WANT]
+        self.assertEqual(len(body), len(self.WANT))
+        self.did = did = []
+        st = lambda **k: {"enabled": True, "addr": "127.0.0.1", "locked": False, "callsign": "", "on": True, **k}
+        self.ns = ns = {"cfgs": [{"_placeholder": True}, {"local": True}], "HTTPException": KeyError, "current_mode": "stream",
+                        "remote_states": [st(enabled=False), st()], "tri_watch_sources_cfg": [{"type": "slave", "slot": "usb", "enabled": True}],
+                        "_nona_show_slave": lambda i: did.append(i), "stop_current": lambda: did.append("idle"),
+                        "_tri_watch_sync_drainers": lambda i: None, "_default_tri_watch_label": lambda s: "x"}
+        ns["remote_sources_cfg"] = lambda: ns["cfgs"]
+        ns["remote_online"] = lambda i: ns["remote_states"][i]["on"]
+        exec(compile(ast.Module(body, []), "lynx_app.py", "exec"), ns)
+
+    def now(self, slot):
+        return self.ns["_nona_slave"]({"slot": slot})[1]
+
+    def test_slots(self):
+        ns, mini = self.ns, self.ns["remote_states"][1]
+        self.assertEqual((self.now("usb"), self.now("0"), self.now("1"), self.now("9"), self.now(None)),
+                         ("no signal", "not set up", "not set up", "not set up", "not set up"))
+        mini["locked"] = True
+        self.assertEqual(self.now("usb"), "live")
+        self.assertTrue(ns["_nona_slaves_for_log"]()["slot usb"]["locked"])
+        mini["on"] = False                      # unplugged while locked
+        self.assertEqual(self.now("usb"), "offline")
+        self.assertFalse(ns["_nona_slaves_for_log"]()["slot usb"]["locked"])
+        ns["cfgs"], ns["remote_states"] = [{}, {}, {"local": True}], [mini, dict(mini, on=True), mini]
+        self.assertEqual((self.now("1"), ns["_nona_slot"]({"slot": "usb"})), ("live", 2))
+
+    def test_rests_on_it_only_without_a_picotuner(self):
+        self.ns["_tri_watch_go_idle"]()
+        self.assertEqual(self.did, [1])
+        self.ns["remote_states"][1]["on"] = False
+        self.ns["_tri_watch_go_idle"]()
+        self.assertEqual(self.did, [1, "idle"])
+        self.ns["remote_states"][1]["on"] = True
+        self.ns["tri_watch_sources_cfg"].insert(0, {"type": "rf", "rcv": 1, "enabled": True})
+        self.ns["_tri_watch_go_idle"]()
+        self.assertEqual(self.did, [1, "idle", "idle"])
+
+
 if __name__ == "__main__":
     unittest.main()
