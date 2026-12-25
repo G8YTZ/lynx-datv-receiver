@@ -176,6 +176,19 @@ relay:
   enabled: false
   rtmp_url: ''
 
+# Nona-Watch (25 Dec 2026): the three sources below, and up to six remote
+# receivers from the BATC hub. It keeps the name tri_watch here, so an
+# existing file carries on as it is. Choose them on the Config page; each is
+#   - type: remote
+#     name: rx-g8ytz       # as the hub lists it
+#     freq: 437000         # kHz: shown only while it is tuned to this; 0 = any
+#     label: ''
+#     enabled: true
+# and beside "sources", both optional:
+#   hub: ''                # host:port; blank is the BATC hub
+#   loop_guard: true       # never show one hearing our own callsign (for a
+#                          # repeater; left out, it is on for GB3 and GB7 calls)
+#
 # Tri-watch: watches up to 3 sources simultaneously - any mix of RF
 # receiver 1, RF receiver 2 (the Picotuner's two independent
 # demodulator circuits - NOT the same thing as the "A"/"B" antenna-

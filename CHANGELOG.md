@@ -2,6 +2,16 @@
 
 All notable changes to Lynx are documented here, in reverse chronological order. Kept as short, scannable headlines - see the git history for full detail on any entry.
 
+## 2026-12-25
+
+**New**
+- **Nona-Watch: Tri-Watch grown to nine.** Rx 1, Rx 2, a stream, and up to six members' remote receivers from the BATC hub, chosen from the hub's own list on the Config page and put in order. First come stays until it ends, as before; anybody else brings up the "waiting" message.
+- Lynx asks the hub every few seconds which receivers are live and whom they hear, and fetches a picture only from the one on screen.
+- **One station heard by several receivers is one station**: It is announced once, and if one receiver loses it, the next that hears it carries on ahead of anybody waiting.
+- A remote receiver is shown only while it is on the frequency you gave, as its owner can retune it. At a repeater, one that is hearing the repeater's own callsign is never shown, so it can't make a loop (on by itself for GB3 and GB7 callsigns).
+- While a remote receiver is on screen, Companion's source switching and the GPIO Tx pin follow it as they do a stream. QRZ, Slack and Pathfinder don't log its contacts yet.
+- Existing Tri-Watch settings carry on as they are.
+
 ## 2026-12-15
 
 **Fixed**
