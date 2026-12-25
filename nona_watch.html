@@ -181,7 +181,7 @@ function nonaChoices(sel, i) {
     if (mine.startsWith('remote:') && !(nonaFound || []).some(r => 'remote:' + r.name === mine))
         hub.unshift(opt(mine, nonaCall(nonaPanels[i].name) + (nonaFound ? ' (not on the hub now)' : '')));
     if (!hub.length) hub.push(opt('none', nonaFound ? 'None on the hub' : 'Asking the hub...', true));
-    const here = nonaHere.map(([slot, name, on]) => opt('slave:' + slot, name + (on ? '' : ' (switch it on in its own card)'), !on));
+    const here = nonaHere.map(([slot, name, on]) => opt('slave:' + slot, name + (on ? '' : ' (switch it on in Config first)'), !on));
     if (mine.startsWith('slave:') && !nonaHere.some(([slot]) => 'slave:' + slot === mine)) here.push(opt(mine, 'Remote Rx (not set up)'));
     sel.replaceChildren(opt('', 'Not used'),
         group('On this Lynx', [opt('rf:1', 'PicoTuner Rx 1'), opt('rf:2', 'PicoTuner Rx 2'), ...here]),
@@ -209,7 +209,7 @@ function nonaFields(p, i) {
         l.append(e); return l;
     };
     const label = field('label', 'Label (optional)', 'What to call it');
-    if (p.type === 'slave') return [nonaEl('p', 'small text-muted mb-2', 'Its frequency and symbol rate are set in its own card on this page.'), label];
+    if (p.type === 'slave') return [nonaEl('p', 'small text-muted mb-2', 'Its frequency and symbol rate are set on the Config page.'), label];
     if (p.type === 'remote') {
         const r = (nonaFound || []).find(x => x.name === p.name);
         return [field('freq', 'Frequency (kHz)', '0: any', true),
@@ -273,7 +273,8 @@ async function findNona() {
         if (!r.ok) throw new Error(d.detail || 'The hub did not answer.');
         nonaFound = d.receivers; st.textContent = '';
     } catch (e) { nonaFound = nonaFound || []; st.textContent = 'Remote receivers: ' + e.message; }
-    nonaAllChoices();
+    // Redrawn for what the list adds, but never under somebody's typing.
+    if (document.activeElement.closest('#nona-panels')) nonaAllChoices(); else drawNona();
 }
 
 async function saveTriWatch() {
