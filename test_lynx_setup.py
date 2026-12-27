@@ -13,6 +13,7 @@ import http.client
 import http.server
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
@@ -136,7 +137,11 @@ class SetupTest(unittest.TestCase):
         lw.internet_ok = self.internet
         self._sleep, time.sleep = time.sleep, lambda s: None
         ls.REACH_SECS = 0.2
+        self._port = ls.HTTP_PORT
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            ls.HTTP_PORT = free.getsockname()[1]
         self.s = ls.Setup("lynx-rx-ab12")
+        self.s.status_until = time.monotonic() + ls.STATUS_SECS     # as if just switched on
         ls.knucker_driver = lambda: True
         self.asked = []
         self.s.joiner.keep_asking = lambda: self.asked.append(1)
@@ -148,6 +153,9 @@ class SetupTest(unittest.TestCase):
         os.environ["PATH"] = self._path
         self.srv.shutdown()
         self.srv.server_close()
+        self.s.ap_up, self.s.status_until = False, 0
+        self.s.port()
+        ls.HTTP_PORT = self._port
 
     # ---- helpers
     def set_code(self, code):
@@ -452,6 +460,93 @@ class SetupTest(unittest.TestCase):
         self.world(w)
         self.s.tick()
         self.assertNotIn("<script>x", self.ask()[2])
+
+    # ---- the status page, and when it closes
+    LAN = "192.168.1.20"
+
+    def reachable(self):
+        try:
+            socket.create_connection(("127.0.0.1", ls.HTTP_PORT), timeout=2).close()
+            return True
+        except OSError:
+            return False
+
+    def on_hub(self, **st):
+        ls.set_conf({"HUB_NAME": "rx-test"})
+        self.world(wired=True)
+        d = dict(locked=True, callsign="G8YTZ", frequency_khz=437000, mer_db=21.4, snr_db=None, freq=437000,
+                 sr=333, units="kHz", hub=True, linked=True, streaming=True, dbm=-61, fault="")
+        d.update(st)
+        was = ls.oled.read_status
+        ls.oled.read_status = lambda *a: d
+        self.addCleanup(setattr, ls.oled, "read_status", was)
+
+    def test_it_shows_what_the_display_does(self):
+        self.on_hub()
+        r = self.ask(host=self.LAN)
+        for t in ("437.000 MHz, 333 kHz", "G8YTZ", "MER 21.4 dB", "-61 dBm", "STREAMING", "closes in 3 h 59 min"):
+            self.assertIn(t, r[2])
+        self.on_hub(locked=False, streaming=False)
+        self.assertIn("NO SIGNAL", self.ask(host=self.LAN)[2])
+        self.on_hub(fault="No tuner <b>")
+        self.assertIn("No tuner &lt;b&gt;", self.ask(host=self.LAN)[2])
+
+    def test_nothing_from_the_air_is_trusted(self):
+        for bad in ("<script>alert(1)</script>", '"><img src=x onerror=alert(1)>', "\x00\u202e<b>", "&lt;", 7, ["<i>"]):
+            self.on_hub(callsign=bad, mer_db="<b>9</b>", dbm="<b>", sr="<u>", frequency_khz="<s>", freq=None)
+            code, _, body = self.ask(host=self.LAN)
+            self.assertEqual(code, 200)
+            for t in ("<script", "<img", "<b>9", "<b><", "<u>", "<s>", "<i>"):
+                self.assertNotIn(t, body)
+
+    def test_no_secrets_on_it(self):
+        self.on_hub()
+        ls.set_conf({"SRT_PASSPHRASE": "sesame-sesame", "HUB_KEY": "sesame-sesame", "LYNX_HOST": "203.0.113.9"})
+        body = self.ask(host=self.LAN)[2]
+        for t in (GOOD, "sesame", "203.0.113.9", "<form", "<script"):
+            self.assertNotIn(t, body)
+
+    def test_not_through_another_website(self):
+        self.on_hub()
+        self.assertEqual(self.ask(host="evil.example")[0], 403)
+        self.assertEqual(self.ask(host="LYNX-RX-AB12.local")[0], 200)
+        self.assertEqual(self.ask("/x", host=self.LAN)[0], 404)
+
+    def test_it_closes_after_four_hours(self):
+        self.on_hub()
+        self.s.tick()
+        self.assertTrue(self.reachable())
+        self.s.status_until = time.monotonic() - 1
+        self.s.tick()
+        self.assertFalse(self.reachable())
+        self.s.tick()
+        self.assertFalse(self.reachable())
+
+    def test_an_update_does_not_open_it_again(self):
+        """Four hours from the Pi starting, not from this program starting."""
+        self.assertEqual(ls.Setup("x").status_until, ls.STATUS_SECS)
+
+    def test_the_setup_page_always_opens(self):
+        self.s.status_until = 0
+        for _ in range(5):
+            self.s.start_ap()
+            self.assertTrue(self.reachable())
+            self.s.stop_ap()
+            self.s.port()
+            self.assertFalse(self.reachable())
+        self.s.start_ap()
+        self.ask("/join", form={"ssid": "Home: 2G", "psk": "correct horse"})
+        self.s.tick()
+        self.assertFalse(self.s.ap_up)
+        self.assertGreater(self.s.status_left(), ls.STATUS_SECS - 60, "four hours more, to see it work")
+
+    def test_a_taken_port_is_tried_again(self):
+        hog = socket.create_server(("", ls.HTTP_PORT))
+        self.s.tick()
+        self.assertIsNone(self.s.web)
+        hog.close()
+        self.s.tick()
+        self.assertTrue(self.reachable())
 
     # ---- beside lynx_wifi.py
     def test_lynx_wifi_never_sees_the_setup_wifi(self):
