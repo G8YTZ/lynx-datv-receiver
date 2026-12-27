@@ -279,10 +279,17 @@ sudo chmod 644 /etc/systemd/system/lynx-slave.service
 # reads the status file the receiver writes, so nothing there can reach the
 # picture. It runs as root (I2C, and the kernel's LED files), from this
 # checkout. With no display fitted it still drives the green light.
+# Not with --local: that is a Lynx receiver with a tuner on its own USB. It has
+# a screen already, its lights are its own, and its I2C bus may be the board's.
+if [ "$local_mode" = false ]; then
 sed -e "s|/home/pi/lynx-datv-receiver/slave|$here|" \
     "$here/lynx-slave-display.service" \
   | sudo tee /etc/systemd/system/lynx-slave-display.service >/dev/null
 sudo chmod 644 /etc/systemd/system/lynx-slave-display.service
+elif [ -f /etc/systemd/system/lynx-slave-display.service ]; then
+    sudo systemctl disable --now lynx-slave-display >/dev/null 2>&1 || true
+    sudo rm -f /etc/systemd/system/lynx-slave-display.service
+fi
 
 conf=/etc/lynx-slave.conf
 if [ ! -f "$conf" ]; then
@@ -347,8 +354,10 @@ fi
 sudo systemctl daemon-reload
 sudo systemctl enable lynx-slave >/dev/null
 sudo systemctl restart lynx-slave
-sudo systemctl enable lynx-slave-display >/dev/null
-sudo systemctl restart lynx-slave-display
+if [ "$local_mode" = false ]; then
+    sudo systemctl enable lynx-slave-display >/dev/null
+    sudo systemctl restart lynx-slave-display
+fi
 echo "lynx-slave restarted. Follow it with:  journalctl -u lynx-slave -f"
 if [ "$local_mode" = true ]; then
     key="$(sed -n 's/^KEY="\(.*\)"$/\1/p' "$conf" | tail -1)"
