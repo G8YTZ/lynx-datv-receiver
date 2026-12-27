@@ -313,6 +313,15 @@ sed -e "s|^User=pi\$|User=$svc_user|" \
   | sudo tee /etc/systemd/system/lynx-slave.service >/dev/null
 sudo chmod 644 /etc/systemd/system/lynx-slave.service
 
+# The small display and the green light, a service of their own that only
+# reads the status file the receiver writes, so nothing there can reach the
+# picture. It runs as root (I2C, and the kernel's LED files), from this
+# checkout. With no display fitted it still drives the green light.
+sed -e "s|/home/pi/lynx-datv-receiver/slave|$here|" \
+    "$here/lynx-slave-display.service" \
+  | sudo tee /etc/systemd/system/lynx-slave-display.service >/dev/null
+sudo chmod 644 /etc/systemd/system/lynx-slave-display.service
+
 conf=/etc/lynx-slave.conf
 if [ ! -f "$conf" ]; then
     sudo install -m 644 "$here/lynx-slave.conf.example" "$conf"
@@ -376,6 +385,8 @@ fi
 sudo systemctl daemon-reload
 sudo systemctl enable lynx-slave >/dev/null
 sudo systemctl restart lynx-slave
+sudo systemctl enable lynx-slave-display >/dev/null
+sudo systemctl restart lynx-slave-display
 echo "lynx-slave restarted. Follow it with:  journalctl -u lynx-slave -f"
 if [ "$local_mode" = true ]; then
     key="$(sed -n 's/^KEY="\(.*\)"$/\1/p' "$conf" | tail -1)"

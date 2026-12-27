@@ -1,0 +1,19 @@
+[Unit]
+Description=Lynx Remote Rx small display and green light
+# Follows the receiver: restarting lynx-slave (an Update does) restarts this,
+# so it never runs old code beside a new receiver.
+PartOf=lynx-slave.service
+After=lynx-slave.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Root: it turns I2C on and writes the kernel's LED files. It only reads the
+# status file the receiver writes, so nothing here can touch the picture.
+User=root
+ExecStart=/usr/bin/python3 /home/pi/lynx-datv-receiver/slave/status_display.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -502,6 +502,7 @@ def main():
         ts_host, ts_port = "127.0.0.1", srt_link.ALIGNED_LOCAL_PORT
         sender = srt_link.SrtSender(args.host, args.srt_port, args.srt_latency,
                                     args.name, stop)
+        status.srt_sender = sender
         # A list of receivers moves the pictures with the heartbeat.
         if getattr(args, "dest", None) is not None:
             args.dest.on_switch.append(sender.retarget)

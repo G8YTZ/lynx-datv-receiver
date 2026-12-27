@@ -1,5 +1,7 @@
 # Lynx Remote Rx
 
+> **Two versions of the Remote Rx.** This one, in the Lynx receiver repository, sends its picture **directly to your own Lynx Rx** over SRT, and suits anyone who wants to connect to their own receiver: Including a long way away, though a Remote Rx in Australia feeding a Lynx in the UK and back is a long hop. The **BATC Hub version** sends to the BATC's central hub instead, where members can watch and subscribe to receivers, and is the one that will carry on being developed. It has its own repository: [Lynx-Hub-Rx](https://github.com/G8YTZ/Lynx-Hub-Rx). Everything below is for the direct version.
+
 This page is also available as a single Word document with every diagram and photograph: [Lynx_Remote_Rx_Guide.docx](docs/Lynx_Remote_Rx_Guide.docx).
 
 A Remote Rx is a small receiver at another site, built from a Raspberry Pi Zero 2 W and an unmodified tuner. It tunes one DATV signal and sends the picture back to a Lynx receiver at the repeater over SRT, along with its lock, quality readings and callsign. At the repeater it appears as one more receiver, with its own panel and a Watch button.
@@ -120,11 +122,15 @@ On a **Knucker**, the RF goes to the **LOWER** F connector, the one nearest the 
 
 **Which filter goes where:** The LNA sets the noise figure, so it goes first, at the antenna. The SAW filter after it stops anything strong outside the band (broadcast TV, mobile phone masts, pagers) from overloading the Minitiouner. If a very strong local transmitter overloads the LNA itself, you need a filter in front of it as well.
 
-## Optional: OLED status display
+## Optional: a small display, and the green light
 
-A 0.96 inch SSD1306 OLED on the Pi's I2C pins shows the Remote Rx's state at the remote site, without needing the repeater or a laptop. It shows the frequency and symbol rate, then the callsign (or NO SIGNAL), the signal figures and a status line.
+The Remote Rx can show what it is doing on a small OLED at the remote site, without needing the repeater or a laptop. Without a display, the Zero 2 W's own green light shows the same state. Both come from a small service of their own, `lynx-slave-display`, that only reads the status the receiver writes: Nothing that goes wrong there can reach the picture.
 
-The Zero 2 W is normally sold without its GPIO header, so it needs soldering on, or buy the Zero 2 WH. A [0.96 inch I2C module like this one](https://www.amazon.co.uk/dp/B0GF7M1CFH) is the type this was built for.
+### The display
+
+A 0.96 inch SSD1306 or SSD1315 OLED (a [module like this one](https://www.amazon.co.uk/dp/B0GF7M1CFH)) or a 1.3 inch SH1106, 128 x 64, on the Pi's I2C pins. It shows the frequency and symbol rate, then the callsign (or NO SIGNAL), the signal figures and a status line.
+
+The Zero 2 W is normally sold without its GPIO header, so it needs soldering on, or buy the Zero 2 WH.
 
 ![OLED wiring](docs/remote-rx-oled-wiring.svg)
 
@@ -133,31 +139,36 @@ The Zero 2 W is normally sold without its GPIO header, so it needs soldering on,
 | 1 | 3V3 | VCC | Red |
 | 3 | GPIO2, SDA | SDA | Blue |
 | 5 | GPIO3, SCL | SCL | Yellow |
-| 6 | Ground | GND | Black |
+| 6 | Ground (pin 9 is also ground) | GND | Black |
 
 - **Use 3V3:** The Pi's I2C pins are 3.3 V only, and most modules run happily from 3.3 V.
-- **Check the pin order:** Modules differ (GND, VCC, SCL, SDA is common, but not universal). Go by the silkscreen on your module, not by the diagram.
-- **Enable I2C:** Run `sudo raspi-config`, choose Interface Options, then I2C. Check the module with `sudo i2cdetect -y 1` (from the `i2c-tools` package): It normally appears at address 3C, sometimes 3D.
+- **Check the pin order:** Modules differ (GND, VCC, SCL, SDA is common, but not universal). Go by the names printed on your module, not by the diagram.
+- **Nothing to switch on:** The service turns I2C on, looks for a display at address 3C or 3D, and keeps looking if there isn't one. With no display fitted, nothing else changes.
+- **If it guesses the chip wrong:** Edge-of-screen rubbish usually means an SH1106 taken for an SSD1306. Add `OLED="sh1106"` (or `ssd1306`) to `/etc/lynx-slave.conf`, and `OLED="sh1106 flip"` to turn the picture upside down, `OLED="off"` to switch it off. Then `sudo systemctl restart lynx-slave`.
+- **Yellow and blue modules:** Some 0.96 inch ones are yellow across the top 16 rows and blue below, so no line of text crosses that join.
+- **Trying it by hand:** `sudo python3 ~/lynx-datv-receiver/slave/oled.py --test` shows a test pattern for 20 seconds and says what it found.
 
-![Nothing received: level -78 dBm, status HUB OK](docs/remote-rx-oled-nosignal.jpg)
+![Nothing received: level -78 dBm. This photo is from the Hub version, which says HUB OK where the direct version says LINK OK](docs/remote-rx-oled-nosignal.jpg)
 
 ![Locked on G8YTZ at 437.020 MHz: MER 13.8 dB, level -64 dBm, status STREAMING](docs/remote-rx-oled-streaming.jpg)
 
-## No display? The green LED
+### No display? The green light
 
-The display is optional. Without one, the Zero 2 W's own small green light, next to the camera connector, shows the same state at a glance. There is nothing to fit or wire.
+The Zero 2 W's own small green light, next to the camera connector, shows the same state. There is nothing to fit or wire.
 
-| Green light | Meaning | Tested |
-|---|---|---|
-| Even blink | The set-up Wi-Fi is up | |
-| Double beat | Waiting for approval, or calling the hub | |
-| Steady | Connected to the hub, but no signal | With the transmitter off |
-| Fast flash | Locked, and the picture is going to the hub | On a USB PicoTuner |
-| Short flash every 2 seconds | Connected, but the tuner isn't working | By unplugging the PicoTuner |
+| Green light | Meaning |
+|---|---|
+| Double beat | Calling the Lynx at the repeater, no link yet |
+| Steady | Linked to the Lynx, but no signal |
+| Fast flash | Locked, and the picture is going to the Lynx |
+| Short flash every 2 seconds | Connected, but the tuner isn't working |
+| The Pi's usual flicker | The Remote Rx program isn't running |
 
-The light can take 2 to 3 seconds to change its blink rate after the status changes, so give it a moment before deciding it is wrong.
+The light can take 2 to 3 seconds to change after the status changes, so give it a moment before deciding it is wrong.
 
-The fast flash and short flash patterns have been tested with a USB PicoTuner only, not yet with a Knucker or a Minitiouner, though they are expected to behave the same.
+**Not yet tried on a card in this version.** The display and the light were built and tested for the BATC Hub version, with a USB PicoTuner only. This direct version is a port of them, checked with tests but not yet run on real hardware. "The tuner isn't working" is only shown where the Remote Rx knows the tuner has failed, such as a PicoTuner with no driver.
+
+**A card built before this was added needs `./install.sh` run again** to add the service: The Update button fetches new code but does not install new services. Run it from `~/lynx-datv-receiver/slave` as in Step 3.
 
 ## Step 1: Prepare the SD card
 
