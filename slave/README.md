@@ -124,7 +124,7 @@ On a **Knucker**, the RF goes to the **LOWER** F connector, the one nearest the 
 
 A 0.96 inch SSD1306 OLED on the Pi's I2C pins shows the Remote Rx's state at the remote site, without needing the repeater or a laptop. It shows the frequency and symbol rate, then the callsign (or NO SIGNAL), the signal figures and a status line.
 
-The Zero 2 W is normally sold without its GPIO header, so it needs soldering on, or buy the Zero 2 WH.
+The Zero 2 W is normally sold without its GPIO header, so it needs soldering on, or buy the Zero 2 WH. A [0.96 inch I2C module like this one](https://www.amazon.co.uk/dp/B0GF7M1CFH) is the type this was built for.
 
 ![OLED wiring](docs/remote-rx-oled-wiring.svg)
 
@@ -142,6 +142,22 @@ The Zero 2 W is normally sold without its GPIO header, so it needs soldering on,
 ![Nothing received: level -78 dBm, status HUB OK](docs/remote-rx-oled-nosignal.jpg)
 
 ![Locked on G8YTZ at 437.020 MHz: MER 13.8 dB, level -64 dBm, status STREAMING](docs/remote-rx-oled-streaming.jpg)
+
+## No display? The green LED
+
+The display is optional. Without one, the Zero 2 W's own small green light, next to the camera connector, shows the same state at a glance. There is nothing to fit or wire.
+
+| Green light | Meaning | Tested |
+|---|---|---|
+| Even blink | The set-up Wi-Fi is up | |
+| Double beat | Waiting for approval, or calling the hub | |
+| Steady | Connected to the hub, but no signal | With the transmitter off |
+| Fast flash | Locked, and the picture is going to the hub | On a USB PicoTuner |
+| Short flash every 2 seconds | Connected, but the tuner isn't working | By unplugging the PicoTuner |
+
+The light can take 2 to 3 seconds to change its blink rate after the status changes, so give it a moment before deciding it is wrong.
+
+The fast flash and short flash patterns have been tested with a USB PicoTuner only, not yet with a Knucker or a Minitiouner, though they are expected to behave the same.
 
 ## Step 1: Prepare the SD card
 
