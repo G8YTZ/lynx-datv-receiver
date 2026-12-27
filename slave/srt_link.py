@@ -143,6 +143,9 @@ class SrtSender(threading.Thread):
         self.stop = stop
         self.proc = None
         self.starts = 0
+        # True while srt-live-transmit says it is connected to the repeater.
+        # Read by the status file that the display and the green light use.
+        self.connected = False
 
     def run(self):
         while not self.stop.is_set():
@@ -162,6 +165,11 @@ class SrtSender(threading.Thread):
                     line = line.rstrip()
                     if line:
                         print(line, flush=True)
+                    low = line.lower()
+                    if "disconnected" in low:
+                        self.connected = False
+                    elif "connected" in low:
+                        self.connected = True
                     # srt-live-transmit does not call again once the far end
                     # has gone (a reboot of the receiver, a broken link): it
                     # carries on reading UDP and throwing it away for ever.
@@ -181,6 +189,7 @@ class SrtSender(threading.Thread):
                 print("[srt] srt-live-transmit not found: sudo apt install srt-tools",
                       file=sys.stderr)
                 rc = None
+            self.connected = False
             if self.stop.is_set():
                 break
             print(f"[srt] srt-live-transmit exited (rc={rc}) - "
