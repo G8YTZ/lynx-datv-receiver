@@ -1,5 +1,7 @@
 # Lynx Remote Rx
 
+This page is also available as a single Word document with every diagram and photograph: [Lynx_Remote_Rx_Guide.docx](docs/Lynx_Remote_Rx_Guide.docx).
+
 A Remote Rx is a small receiver at another site, built from a Raspberry Pi Zero 2 W and an unmodified tuner. It tunes one DATV signal and sends the picture back to a Lynx receiver at the repeater over SRT, along with its lock, quality readings and callsign. At the repeater it appears as one more receiver, with its own panel and a Watch button.
 
 It needs no ports opening at the remote site: The Remote Rx always calls out to the repeater. Once it is built, everything else (frequency, the second tuning figure, name and locator) is set from the Lynx at the repeater, and the Remote Rx keeps those settings through a power cut.
@@ -120,11 +122,26 @@ On a **Knucker**, the RF goes to the **LOWER** F connector, the one nearest the 
 
 ## Optional: OLED status display
 
-A 0.96 inch SSD1306 OLED on the Pi's I2C pins shows frequency, symbol rate, callsign, MER and level at the remote site: Pin 1 (3V3) to VCC, pin 3 (SDA) to SDA, pin 5 (SCL) to SCL, pin 6 (GND) to GND. Check the pin order printed on your module.
+A 0.96 inch SSD1306 OLED on the Pi's I2C pins shows the Remote Rx's state at the remote site, without needing the repeater or a laptop. It shows the frequency and symbol rate, then the callsign (or NO SIGNAL), the signal figures and a status line.
+
+The Zero 2 W is normally sold without its GPIO header, so it needs soldering on, or buy the Zero 2 WH.
 
 ![OLED wiring](docs/remote-rx-oled-wiring.svg)
 
-All the diagrams and photographs are also in one document: [Lynx_Remote_Rx_Guide.docx](docs/Lynx_Remote_Rx_Guide.docx).
+| Pi pin | Pi function | Module pin | Wire colour (suggested) |
+|---|---|---|---|
+| 1 | 3V3 | VCC | Red |
+| 3 | GPIO2, SDA | SDA | Blue |
+| 5 | GPIO3, SCL | SCL | Yellow |
+| 6 | Ground | GND | Black |
+
+- **Use 3V3:** The Pi's I2C pins are 3.3 V only, and most modules run happily from 3.3 V.
+- **Check the pin order:** Modules differ (GND, VCC, SCL, SDA is common, but not universal). Go by the silkscreen on your module, not by the diagram.
+- **Enable I2C:** Run `sudo raspi-config`, choose Interface Options, then I2C. Check the module with `sudo i2cdetect -y 1` (from the `i2c-tools` package): It normally appears at address 3C, sometimes 3D.
+
+![Nothing received: level -78 dBm, status HUB OK](docs/remote-rx-oled-nosignal.jpg)
+
+![Locked on G8YTZ at 437.020 MHz: MER 13.8 dB, level -64 dBm, status STREAMING](docs/remote-rx-oled-streaming.jpg)
 
 ## Step 1: Prepare the SD card
 
