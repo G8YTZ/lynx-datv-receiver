@@ -1,5 +1,7 @@
 # Lynx Remote Rx
 
+This page is also available as a single Word document with every diagram and photograph: [Lynx_Remote_Rx_Guide.docx](docs/Lynx_Remote_Rx_Guide.docx).
+
 A Remote Rx is a small receiver at another site, built from a Raspberry Pi Zero 2 W and an unmodified tuner. It tunes one DATV signal and sends the picture back to a Lynx receiver at the repeater over SRT, along with its lock, quality readings and callsign. At the repeater it appears as one more receiver, with its own panel and a Watch button.
 
 It needs no ports opening at the remote site: The Remote Rx always calls out to the repeater. Once it is built, everything else (frequency, the second tuning figure, name and locator) is set from the Lynx at the repeater, and the Remote Rx keeps those settings through a power cut.
@@ -117,6 +119,45 @@ On a **Knucker**, the RF goes to the **LOWER** F connector, the one nearest the 
 **One input only.** Longmynd drives one input of the Minitiouner's NIM, and the Remote Rx uses the TOP one. The BOTTOM input isn't used. To receive two bands at the same site, build two Remote Rx.
 
 **Which filter goes where:** The LNA sets the noise figure, so it goes first, at the antenna. The SAW filter after it stops anything strong outside the band (broadcast TV, mobile phone masts, pagers) from overloading the Minitiouner. If a very strong local transmitter overloads the LNA itself, you need a filter in front of it as well.
+
+## Optional: OLED status display
+
+A 0.96 inch SSD1306 OLED on the Pi's I2C pins shows the Remote Rx's state at the remote site, without needing the repeater or a laptop. It shows the frequency and symbol rate, then the callsign (or NO SIGNAL), the signal figures and a status line.
+
+The Zero 2 W is normally sold without its GPIO header, so it needs soldering on, or buy the Zero 2 WH. A [0.96 inch I2C module like this one](https://www.amazon.co.uk/dp/B0GF7M1CFH) is the type this was built for.
+
+![OLED wiring](docs/remote-rx-oled-wiring.svg)
+
+| Pi pin | Pi function | Module pin | Wire colour (suggested) |
+|---|---|---|---|
+| 1 | 3V3 | VCC | Red |
+| 3 | GPIO2, SDA | SDA | Blue |
+| 5 | GPIO3, SCL | SCL | Yellow |
+| 6 | Ground | GND | Black |
+
+- **Use 3V3:** The Pi's I2C pins are 3.3 V only, and most modules run happily from 3.3 V.
+- **Check the pin order:** Modules differ (GND, VCC, SCL, SDA is common, but not universal). Go by the silkscreen on your module, not by the diagram.
+- **Enable I2C:** Run `sudo raspi-config`, choose Interface Options, then I2C. Check the module with `sudo i2cdetect -y 1` (from the `i2c-tools` package): It normally appears at address 3C, sometimes 3D.
+
+![Nothing received: level -78 dBm, status HUB OK](docs/remote-rx-oled-nosignal.jpg)
+
+![Locked on G8YTZ at 437.020 MHz: MER 13.8 dB, level -64 dBm, status STREAMING](docs/remote-rx-oled-streaming.jpg)
+
+## No display? The green LED
+
+The display is optional. Without one, the Zero 2 W's own small green light, next to the camera connector, shows the same state at a glance. There is nothing to fit or wire.
+
+| Green light | Meaning | Tested |
+|---|---|---|
+| Even blink | The set-up Wi-Fi is up | |
+| Double beat | Waiting for approval, or calling the hub | |
+| Steady | Connected to the hub, but no signal | With the transmitter off |
+| Fast flash | Locked, and the picture is going to the hub | On a USB PicoTuner |
+| Short flash every 2 seconds | Connected, but the tuner isn't working | By unplugging the PicoTuner |
+
+The light can take 2 to 3 seconds to change its blink rate after the status changes, so give it a moment before deciding it is wrong.
+
+The fast flash and short flash patterns have been tested with a USB PicoTuner only, not yet with a Knucker or a Minitiouner, though they are expected to behave the same.
 
 ## Step 1: Prepare the SD card
 
