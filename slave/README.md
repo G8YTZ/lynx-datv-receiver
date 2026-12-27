@@ -118,6 +118,14 @@ On a **Knucker**, the RF goes to the **LOWER** F connector, the one nearest the 
 
 **Which filter goes where:** The LNA sets the noise figure, so it goes first, at the antenna. The SAW filter after it stops anything strong outside the band (broadcast TV, mobile phone masts, pagers) from overloading the Minitiouner. If a very strong local transmitter overloads the LNA itself, you need a filter in front of it as well.
 
+## Optional: OLED status display
+
+A 0.96 inch SSD1306 OLED on the Pi's I2C pins shows frequency, symbol rate, callsign, MER and level at the remote site: Pin 1 (3V3) to VCC, pin 3 (SDA) to SDA, pin 5 (SCL) to SCL, pin 6 (GND) to GND. Check the pin order printed on your module.
+
+![OLED wiring](docs/remote-rx-oled-wiring.svg)
+
+All the diagrams and photographs are also in one document: [Lynx_Remote_Rx_Guide.docx](docs/Lynx_Remote_Rx_Guide.docx).
+
 ## Step 1: Prepare the SD card
 
 Use Raspberry Pi Imager on any computer.
