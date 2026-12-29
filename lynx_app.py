@@ -18344,7 +18344,8 @@ function showScreenOutput(st) {
         txt = 'Missing on this receiver: ' + st.missing.join(', ') + '. Run the installer again.';
         colour = '#e8a33d';
     } else if (st.mode === 'hdmi') {
-        txt = 'Picture on HDMI only.';
+        txt = st.error ? st.error : 'Picture on HDMI only.';
+        colour = st.error ? '#e8a33d' : '';
     } else if (st.connected) {
         txt = (set.srt_mode === 'caller' ? 'Sending to ' + (set.host || '?') :
                'A caller is connected') + ': ' + st.connected_for_s + ' s.';

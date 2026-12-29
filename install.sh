@@ -160,6 +160,7 @@ sudo apt install -y \
   librsvg2-bin \
   wtype \
   iw \
+  rfkill \
   chrony \
   pipewire-bin \
   pipewire-pulse \
