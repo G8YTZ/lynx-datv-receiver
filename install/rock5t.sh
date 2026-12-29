@@ -96,7 +96,7 @@ sudo apt install -y \
   python3-fastapi python3-uvicorn python3-yaml python3-requests \
   python3-serial python3-numpy python3-pyshp \
   pipewire pipewire-pulse pipewire-bin wireplumber \
-  iputils-ping curl socat librsvg2-bin iw chrony git tmux \
+  iputils-ping curl socat librsvg2-bin iw rfkill chrony git tmux \
   hdhomerun-config
 
 # --- Media stack: MPP, RGA, ffmpeg-rockchip, mpv -------------------

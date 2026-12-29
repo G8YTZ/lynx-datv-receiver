@@ -37,6 +37,7 @@ VirtualOutputAdd action, bound to a key in rc.xml (install/rock5t.sh)
 and pressed with wtype, as Lynx already does for other labwc actions.
 """
 
+import glob
 import os
 import re
 import shutil
@@ -184,6 +185,22 @@ def outputs():
             if "current" in m.group(4):
                 cur["current"] = mode
     return found
+
+
+def connector_state(name):
+    """What the kernel says of a screen's socket, for the log:
+    "connected, disabled" from /sys/class/drm/card*-<name>."""
+    for d in sorted(glob.glob(f"/sys/class/drm/card*-{name}")):
+        got = []
+        for f in ("status", "enabled"):
+            try:
+                with open(os.path.join(d, f)) as fh:
+                    got.append(fh.read().strip())
+            except OSError:
+                pass
+        if got:
+            return ", ".join(got)
+    return "not listed"
 
 
 def _is(mode, w, h, hz):
@@ -343,6 +360,8 @@ class ScreenOutput:
         self.capture_since = 0.0
         self.last_error = ""
         self.screen = None          # the output being captured
+        self.not_back = {}          # real screens that would not come on: {name: message}
+        self.on_next = 0.0          # when to ask them again
         self.keys_repaired = False  # rc.xml keys re-added once this run
         self.thread = None
         self.stopping = False
@@ -360,6 +379,44 @@ class ScreenOutput:
         return missing
 
     # ---- screens ----------------------------------------------------
+    def _forget(self, name):
+        if self.last_error == self.not_back.pop(name, None):
+            self.last_error = ""
+
+    def _came_back(self, name):
+        self._forget(name)
+        print(f"[srt] {name} is on again", flush=True)
+
+    def _screen_on(self, name):
+        """Switch a real screen on and look whether it did. True if it is
+        on. Until 29 Dec 2026 the result was never looked at: a screen
+        that stayed off (Rob VK3IE's, until its cable was replugged) was
+        taken as changed on every pass, so mpv was restarted each time
+        and the log never said that anything was wrong. Tried again
+        every 5 s, logged once."""
+        if name in self.not_back and time.time() < self.on_next:
+            return False
+        self.on_next = time.time() + 5
+        rc, out = _run(["wlr-randr", "--output", name, "--on"])
+        deadline = time.time() + (0.5 if name in self.not_back else 3)
+        while True:
+            if ((outputs() or {}).get(name) or {}).get("enabled"):
+                if name in self.not_back:
+                    self._came_back(name)
+                return True
+            if time.time() >= deadline:
+                break
+            time.sleep(0.25)
+        if name not in self.not_back:
+            said = " ".join(out.split()) or "no message"
+            self.not_back[name] = (
+                f"{name} did not come back on. Unplug its cable and plug "
+                "it in again, or try another screen")
+            self.last_error = self.not_back[name]
+            print(f"[srt] {self.last_error} (wlr-randr: code {rc}, {said}; "
+                  f"socket: {connector_state(name)})", flush=True)
+        return False
+
     def _arrange(self, mode, s):
         """Bring the screens to what the mode needs. Returns the name of
         the screen to capture (None in hdmi mode, or if not ready)."""
@@ -372,6 +429,8 @@ class ScreenOutput:
         real = [n for n in outs if n != virt]
 
         if mode == "srt":
+            for n in list(self.not_back):
+                self._forget(n)             # wanted off now
             if not virt:
                 _press(KEY_ADD)
                 time.sleep(0.5)
@@ -411,8 +470,14 @@ class ScreenOutput:
             # hdmi: real screens on, the virtual one gone.
             for n in real:
                 if not outs[n]["enabled"]:
-                    _run(["wlr-randr", "--output", n, "--on"])
+                    if self._screen_on(n):
+                        changed = True
+                elif n in self.not_back:
+                    # Back by itself, a replug for one: mpv settles on it.
+                    self._came_back(n)
                     changed = True
+            for n in [n for n in self.not_back if n not in outs]:
+                self._forget(n)             # unplugged: nothing to wait for
             if virt:
                 _press(KEY_REMOVE)
                 changed = True

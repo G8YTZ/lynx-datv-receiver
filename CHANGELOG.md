@@ -2,6 +2,12 @@
 
 All notable changes to Lynx are documented here, in reverse chronological order. Kept as short, scannable headlines - see the git history for full detail on any entry.
 
+## 2026-12-29
+
+**Fixed**
+- Disable WiFi failed on a minimal Armbian, which has no `rfkill`: the installer and Update Now bring it (Rob VK3IE).
+- Back from SRT to HDMI, a screen that would not come on again was never noticed: the log now says so once, with what the system reports, and says when it is on again. The player is no longer restarted on every pass meanwhile (Rob VK3IE).
+
 ## 2026-12-15
 
 **Fixed**
