@@ -2,6 +2,19 @@
 
 All notable changes to Lynx are documented here, in reverse chronological order. Kept as short, scannable headlines - see the git history for full detail on any entry.
 
+## 2026-12-31
+
+**Fixed**
+- The ROCK 5C installer now checks the Armbian image in its first second: a system that is not Debian 13 (trixie) or not on Armbian's vendor kernel stops at once, before anything is installed, with the right download link. A "current" kernel image used to run the whole installer and stop at the end, with no display and no auto-login.
+- The install guide's quick-install command now installs the branch it is fetched from: the `main` copy of the guide fetches and installs `main`, and the `beta` copy installs `beta` (`bash -s -- --branch beta`). The `beta` command used to clone `main`.
+- The install guide (version 1.13) says to choose the **vendor** kernel on Armbian's new first-run screen, which recommends "current".
+
+## 2026-12-29
+
+**Fixed**
+- Disable WiFi failed on a minimal Armbian, which has no `rfkill`: the installer and Update Now bring it (Rob VK3IE).
+- Back from SRT to HDMI, a screen that would not come on again was never noticed: the log now says so once, with what the system reports, and says when it is on again. The player is no longer restarted on every pass meanwhile (Rob VK3IE).
+
 ## 2026-12-25
 
 **New**

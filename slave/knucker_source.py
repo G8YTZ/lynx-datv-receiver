@@ -505,6 +505,7 @@ def main():
         # A list of receivers moves the pictures with the heartbeat.
         if getattr(args, "dest", None) is not None:
             args.dest.on_switch.append(sender.retarget)
+        status.srt_sender = sender
         sender.start()
     else:
         ts_host, ts_port = args.host, args.video_port

@@ -63,6 +63,37 @@ case "$LYNX_MODEL" in
 esac
 echo ">>> Board: ${LYNX_MODEL:-unknown}"
 
+# A ROCK on the wrong Armbian image is found out here, in the first second,
+# not 15 minutes in: install/rock5t.sh makes the same two checks, after
+# everything else has been installed (ROCK 5C, 31 Dec 2026: a "current"
+# kernel image, 7.3.11, ran the whole installer and stopped at the end,
+# with no labwc and no auto-login). Lynx's hardware video decoder exists
+# only in Armbian's vendor kernel, and the installer is written for trixie.
+if [ "$LYNX_ROCK" = "1" ]; then
+  LYNX_ROCK_FAIL=0
+  if ! grep -q 'VERSION_CODENAME=trixie' /etc/os-release 2>/dev/null; then
+    echo ">>> This ROCK is not running Armbian Debian 13 (trixie)."
+    LYNX_ROCK_FAIL=1
+  fi
+  case "$(uname -r)" in
+    *vendor*) ;;
+    *)
+      echo ">>> This ROCK is running the kernel $(uname -r), not Armbian's vendor kernel."
+      echo ">>> Only the vendor kernel has the hardware video decoder Lynx needs."
+      LYNX_ROCK_FAIL=1 ;;
+  esac
+  if [ "$LYNX_ROCK_FAIL" = "1" ]; then
+    case "$LYNX_MODEL" in
+      *"5T"*) LYNX_SLUG=rock-5t ;;
+      *)      LYNX_SLUG=rock-5c ;;
+    esac
+    echo ">>> Nothing has been installed. Write this image to the card instead:"
+    echo ">>>   https://dl.armbian.com/$LYNX_SLUG/Trixie_vendor_minimal"
+    echo ">>> (Debian 13 trixie, Minimal / CLI, vendor kernel 6.1), then run this again."
+    exit 1
+  fi
+fi
+
 # Which branch, said out loud and early.
 #
 # The installer is fetched FROM a branch but installs whatever BRANCH
@@ -160,6 +191,7 @@ sudo apt install -y \
   librsvg2-bin \
   wtype \
   iw \
+  rfkill \
   chrony \
   pipewire-bin \
   pipewire-pulse \
