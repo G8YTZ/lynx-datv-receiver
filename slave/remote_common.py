@@ -399,6 +399,7 @@ class StatusSender(threading.Thread):
                         print(f"[status] send to {h} failed ({e}) - continuing",
                               file=sys.stderr)
                 payload += "\n" + dest.heartbeat_targets()[dest.active][1]
+            quality = ""
             try:
                 sock.sendto((payload + "\n").encode(),
                             (self.args.host, self.args.status_port))
